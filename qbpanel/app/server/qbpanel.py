@@ -544,7 +544,17 @@ def notify_fail_note(sid, failed, now):
 
 
 def default_notify_settings():
-    return {"enabled": False, "on_complete": True, "on_update": True, "channels": []}
+    return {"enabled": False, "on_complete": True, "on_error": True,
+            "on_update": True, "channels": []}
+
+
+def ui_lang():
+    """面板界面语言，推送给所有渠道共用一套：界面英文就发英文。"""
+    try:
+        st = (STORE.data.get("settings") or {}) if STORE else {}
+        return notify.normalize_lang(st.get("lang"))
+    except Exception:                      # noqa: BLE001 - 读不到就按默认中文
+        return "zh"
 
 
 def notify_settings():
@@ -554,6 +564,8 @@ def notify_settings():
     if isinstance(raw, dict):
         cfg["enabled"] = bool(raw.get("enabled"))
         cfg["on_complete"] = bool(raw.get("on_complete", True))
+        # 任务出错（磁盘满、做种被删、种子损坏）以前一条都不推
+        cfg["on_error"] = bool(raw.get("on_error", True))
         cfg["on_update"] = bool(raw.get("on_update", True))
         if isinstance(raw.get("channels"), list):
             cfg["channels"] = [c for c in raw["channels"] if isinstance(c, dict)]
@@ -688,12 +700,16 @@ def notify_update_event(info):
             return
         state["last_update_notified"] = latest
         save_notify_state(state)
-    dispatch(
-        "qBpanel %s 可用 / Update available" % latest,
-        ("当前版本 v%s，可在面板「设置 → 更新」里一键升级。\n"
-         "Installed v%s. Open Settings → Update to upgrade.") % (VERSION, VERSION),
-        event="update",
-    )
+    lang = ui_lang()
+    stamp = time.strftime("%Y-%m-%d %H:%M:%S")
+    title, body = notify.render(
+        "qBpanel %s 可用" % latest, "qBpanel %s available" % latest,
+        ["当前版本 v%s，可在面板「设置 → 更新」里一键升级。" % VERSION,
+         "时间：%s" % stamp],
+        ["Installed v%s. Open Settings → Update to upgrade." % VERSION,
+         "Time: %s" % stamp],
+        lang)
+    dispatch(title, body, event="update")
 
 
 def torrents_snapshot(server=None):
@@ -748,6 +764,13 @@ def notify_server_bucket(state, sid):
         bucket["done"] = {}
     if not isinstance(bucket.get("seen"), dict):
         bucket["seen"] = {}
+    # 出错通知的去重：err 记「已经为哪种状态推过」，errSeen 记上一轮看到的状态。
+    # 状态回到正常就把它从 err 里移除，等于重新布防 —— 同一个种子修好后又坏了
+    # 还会再推一次，但停在同一个错误上不会反复刷。
+    if not isinstance(bucket.get("err"), dict):
+        bucket["err"] = {}
+    if not isinstance(bucket.get("errSeen"), dict):
+        bucket["errSeen"] = {}
     return bucket
 
 
@@ -811,17 +834,20 @@ def apply_completions(state, srv, items, multi, out):
             tname = str(t.get("name") or h)
             size = human_size(t.get("size") or t.get("total_size"))
             path = str(t.get("save_path") or t.get("download_dir") or "")
-            title = "qBpanel 下载完成：%s / Download complete" % tname
-            zh = "任务：%s\n大小：%s" % (tname, size)
-            en = "Download complete. Size: %s." % size
+            zh_lines = ["任务：%s" % tname, "大小：%s" % size]
+            en_lines = ["Task: %s" % tname, "Size: %s" % size]
             if path:
-                zh += "\n路径：%s" % path
-                en += " Saved to: %s." % path
-            body = "%s\n%s" % (zh, en)
+                zh_lines.append("路径：%s" % path)
+                en_lines.append("Saved to: %s" % path)
+            title, body = notify.render(
+                "qBpanel 下载完成：%s" % tname, "qBpanel download complete: %s" % tname,
+                zh_lines, en_lines, lang)
             if multi:
-                # with more than one server the source has to be in the message
+                # 管着多台下载器时必须带来源，否则分不清是哪台完成的
                 title = "[%s] %s" % (name, title)
-                body = "服务器 / Server: %s\n%s" % (name, body)
+                prefix = "服务器：%s" % name if notify.normalize_lang(lang) == "zh" \
+                    else "Server: %s" % name
+                body = "%s\n%s" % (prefix, body)
             out.append((title, body, name))
             done[h] = int(time.time())
             seen.pop(h, None)
@@ -830,6 +856,131 @@ def apply_completions(state, srv, items, multi, out):
         for k in sorted(done, key=lambda x: done[x])[:-400]:
             done.pop(k, None)
     return changed
+
+
+#: qBittorrent 里表示「这个种子真的坏了」的状态。pausedDL 是用户主动暂停，
+#: stalledDL 只是暂时没有可用源，都不该报警 —— 那会把噪音当故障。
+NOTIFY_ERROR_STATES = ("error", "missingFiles")
+
+
+def apply_errors(state, srv, items, multi, out):
+    """把一台服务器的快照折进状态，把「刚出错」的条目追加到 out。
+
+    只在状态**首次**落进 NOTIFY_ERROR_STATES 时推一次；状态回到正常就把
+    去重记录清掉，等于重新布防。
+    """
+    sid = srv.get("id") or ""
+    name = srv.get("name") or srv.get("url") or sid
+    label = srv.get("name") or srv.get("url") or sid
+    bucket = notify_server_bucket(state, sid)
+    err = bucket["err"]
+    err_seen = bucket["errSeen"]
+    changed = False
+    alive = set()
+    for t in items:
+        h = str(t.get("hash") or "")
+        if not h:
+            continue
+        alive.add(h)
+        raw_state = str(t.get("state") or "").strip()
+        low = raw_state.lower()
+        prev = err_seen.get(h)
+        err_seen[h] = low
+        changed = changed or (prev != low)
+        bad = low in [s.lower() for s in NOTIFY_ERROR_STATES]
+        if not bad:
+            # 恢复正常：撤掉去重，下次再坏还能推
+            if h in err:
+                err.pop(h, None)
+                changed = True
+            continue
+        if err.get(h) == low:
+            continue                       # 同一状态已经推过
+        tname = str(t.get("name") or h)
+        size = human_size(t.get("size") or t.get("total_size"))
+        path = str(t.get("save_path") or t.get("download_dir") or "")
+        reason_zh = "文件缺失（种子指向的文件不在了）" if low == "missingfiles" else "任务进入错误状态"
+        reason_en = ("Files missing (the torrent's data is gone)" if low == "missingfiles"
+                     else "The torrent entered an error state")
+        zh_lines = ["任务：%s" % tname, "大小：%s" % size, "原因：%s" % reason_zh]
+        en_lines = ["Task: %s" % tname, "Size: %s" % size, "Reason: %s" % reason_en]
+        if path:
+            zh_lines.append("路径：%s" % path)
+            en_lines.append("Saved to: %s" % path)
+        title, body = notify.render(
+            "qBpanel 任务出错：%s" % tname, "qBpanel task failed: %s" % tname,
+            zh_lines, en_lines, ui_lang())
+        if multi:
+            title = "[%s] %s" % (name, title)
+            prefix = "服务器：%s" % label if notify.normalize_lang(ui_lang()) == "zh" \
+                else "Server: %s" % label
+            body = "%s\n%s" % (prefix, body)
+        out.append((title, body, label))
+        err[h] = low
+        changed = True
+    # 不再存在的任务清掉记录，避免状态文件无限增长
+    for h in list(err.keys()):
+        if h not in alive:
+            err.pop(h, None)
+            changed = True
+    for h in list(err_seen.keys()):
+        if h not in alive:
+            err_seen.pop(h, None)
+            changed = True
+    return changed
+
+
+def poll_errors():
+    """扫一遍所有服务器，把刚进入错误状态的种子推出去。
+
+    与完成监控同一套：设备级、不跟随顶部选中的服务器、读不到就跳过不误报。
+    """
+    cfg = notify_settings()
+    if not (cfg["enabled"] and cfg.get("on_error")):
+        return
+    servers = [s for s in (STORE.servers() if STORE else []) if s.get("id")]
+    if not servers:
+        return
+    snaps = []
+    now = time.time()
+    for srv in servers:
+        sid = srv.get("id") or ""
+        label = srv.get("name") or srv.get("url") or sid
+        if notify_fail_skip(sid, now):
+            continue
+        try:
+            items = torrents_snapshot(srv)
+        except Exception as exc:
+            log("notify snapshot failed [%s]: %r" % (label, exc))
+            items = None
+        if items is None:
+            notify_fail_note(sid, True, now)
+            log("notify skipped [%s]: 读取失败" % label)
+            continue
+        notify_fail_note(sid, False, now)
+        if items:
+            snaps.append((srv, items))
+    if not snaps:
+        return
+
+    multi = len(servers) > 1
+    events = []
+    with NOTIFY_STATE_LOCK:
+        state = load_notify_state()
+        migrate_notify_state(state)
+        changed = False
+        for srv, items in snaps:
+            try:
+                if apply_errors(state, srv, items, multi, events):
+                    changed = True
+            except Exception as exc:
+                log("notify error scan failed [%s]: %r"
+                    % (srv.get("name") or srv.get("id"), exc))
+        if changed:
+            save_notify_state(state)
+
+    for title, body, name in events:
+        dispatch(title, body, event="error", server=name)
 
 
 def poll_completions():
@@ -901,6 +1052,10 @@ def notify_thread():
             poll_completions()
         except Exception as exc:
             log("notify loop error: %r" % (exc,))
+        try:
+            poll_errors()
+        except Exception as exc:
+            log("notify error loop error: %r" % (exc,))
         time.sleep(30)
 
 
@@ -1868,6 +2023,7 @@ class Handler(BaseHTTPRequestHandler):
                 "settings": {
                     "enabled": cfg["enabled"],
                     "on_complete": cfg["on_complete"],
+                    "on_error": cfg["on_error"],
                     "on_update": cfg["on_update"],
                 },
                 "channels": [notify.channel_public(c) for c in cfg["channels"]],
@@ -1880,13 +2036,14 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/notify/settings" and method == "POST":
             body = self.json_body()
             cfg = notify_settings()
-            for key in ("enabled", "on_complete", "on_update"):
+            for key in ("enabled", "on_complete", "on_error", "on_update"):
                 if key in body:
                     cfg[key] = bool(body[key])
             save_notify_settings(cfg)
             self.send_json({"ok": True, "settings": {
                 "enabled": cfg["enabled"],
                 "on_complete": cfg["on_complete"],
+                "on_error": cfg["on_error"],
                 "on_update": cfg["on_update"],
             }})
             return
@@ -1952,11 +2109,17 @@ class Handler(BaseHTTPRequestHandler):
             if not ch:
                 self.fail(404, "channel not found")
                 return
-            title = "qBpanel 测试通知 / Test notification"
-            cname = ch.get("name") or ch.get("type")
-            body = ("这是一条来自 qBpanel 的测试消息，收到即表示「%s」渠道配置正确。\n"
-                    "This is a test message from qBpanel. Channel \"%s\" is working.")
-            body = body % (cname, cname)
+            cname = ch.get("name") or ch.get("type") or ""
+            stamp = time.strftime("%Y-%m-%d %H:%M:%S")
+            title, body = notify.render(
+                "qBpanel 测试通知", "qBpanel test notification",
+                ["收到这条消息说明「%s」渠道配置正确。" % (cname or "该"),
+                 "下载完成、任务出错与版本更新会推送到这里。",
+                 "时间：%s" % stamp],
+                ["If you can read this, the '%s' channel is working." % (cname or "this"),
+                 "Completion, failure and update events arrive here.",
+                 "Time: %s" % stamp],
+                ui_lang())
             res = notify.send(ch, title, body)
             record_delivery(ch, title, body, "test", res)
             self.send_json({"ok": bool(res.get("ok")), "result": res})

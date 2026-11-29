@@ -20,12 +20,24 @@ import hashlib
 import hmac
 import json
 import ssl
+import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 
 SECRET_MARK = "__SET__"
+
+#: 单条消息的 UTF-8 字节预算。企业微信的硬上限是 2048 字节，而一个汉字占三字节，
+#: 超了会被整条拒收且不说明原因，所以按字节裁而不是按字符。
+MAX_TEXT_BYTES = 1800
+MAX_TITLE_BYTES = 240
+
+#: 企业微信应用消息的 access_token 缓存：{corpid: (token, 过期时间)}
+_TOKEN_CACHE = {}
+_TOKEN_LOCK = threading.Lock()
+_TOKEN_INVALID_CODES = (40014, 42001, 41001)
+DEFAULT_WECOM_API = "https://qyapi.weixin.qq.com"
 
 # type -> 显示名 / 密钥字段 / 字段顺序 / 字段显示名与说明
 #
@@ -152,6 +164,47 @@ CHANNEL_TYPES = {
         "hints": {
             "url": {"zh": "Slack App 的 Incoming Webhook 地址",
                     "en": "Incoming webhook URL of your Slack app"},
+        },
+    },
+    "wecom_app": {
+        "label_zh": "企业微信应用消息",
+        "label_en": "WeCom app message",
+        "secrets": ("corpsecret",),
+        "fields": ("corpid", "corpsecret", "agentid", "touser", "api_base"),
+        "labels": {
+            "corpid": {"zh": "企业 ID (corpid)", "en": "Company ID (corpid)"},
+            "corpsecret": {"zh": "应用 Secret", "en": "App secret"},
+            "agentid": {"zh": "应用 AgentId", "en": "App AgentId"},
+            "touser": {"zh": "接收成员", "en": "Recipients"},
+            "api_base": {"zh": "API 地址（可选）", "en": "API base (optional)"},
+        },
+        "hints": {
+            "corpid": {"zh": "企业微信「我的企业」页里的企业 ID",
+                       "en": "The company ID on the WeCom profile page"},
+            "corpsecret": {"zh": "应用管理页里该应用的 Secret",
+                           "en": "The secret shown on the app's management page"},
+            "agentid": {"zh": "应用详情页里的 AgentId，纯数字",
+                        "en": "Numeric AgentId of the app"},
+            "touser": {"zh": "多个成员用 | 分隔，@all 表示全员",
+                       "en": "Separate members with |; @all means everyone"},
+            "api_base": {"zh": "留空使用 https://qyapi.weixin.qq.com",
+                         "en": "Empty means https://qyapi.weixin.qq.com"},
+        },
+    },
+    "feishu": {
+        "label_zh": "飞书自定义机器人",
+        "label_en": "Feishu bot",
+        "secrets": ("url", "secret"),
+        "fields": ("url", "secret"),
+        "labels": {
+            "url": {"zh": "Webhook 地址", "en": "Webhook URL"},
+            "secret": {"zh": "签名密钥（可选）", "en": "Signing secret (optional)"},
+        },
+        "hints": {
+            "url": {"zh": "群机器人的完整 Webhook 地址",
+                    "en": "Full webhook URL of the group bot"},
+            "secret": {"zh": "机器人开启「签名校验」时必填，未开启留空",
+                       "en": "Required when signature verification is on, otherwise leave empty"},
         },
     },
     "webhook": {
@@ -285,6 +338,46 @@ def _post_form(url, fields, timeout=8):
     return _open(req, timeout)
 
 
+def _clip(text, max_bytes):
+    """按 UTF-8 字节裁剪，并显式说明被截断了。
+
+    为什么按字节：企业微信上限是 2048 **字节**，一个汉字占三字节，
+    按字符数算会超得很离谱。截断要留一句说明，否则用户以为消息就到这里。
+    """
+    text = str(text or "")
+    raw = text.encode("utf-8")
+    if len(raw) <= max_bytes:
+        return text
+    suffix = "…(过长已截断)"
+    keep = max(0, max_bytes - len(suffix.encode("utf-8")))
+    return raw[:keep].decode("utf-8", "ignore") + suffix
+
+
+def _compose(title, body):
+    """标题 + 正文合成一条纯文本（大多数渠道要的形态）。"""
+    title = str(title or "").strip()
+    body = str(body or "").strip()
+    if title and body:
+        return _clip("%s\n%s" % (title, body), MAX_TEXT_BYTES)
+    return _clip(title or body, MAX_TEXT_BYTES)
+
+
+def normalize_lang(lang):
+    """把任意写法收敛成 'zh' 或 'en'；空值按中文（面板默认语言）。"""
+    text = str(lang or "").strip().lower()
+    return "en" if text.startswith("en") else "zh"
+
+
+def render(zh_title, en_title, zh_lines, en_lines, lang="zh"):
+    """按语言挑一套标题与正文，返回 (title, body)。"""
+    if normalize_lang(lang) == "en":
+        title, lines = en_title, en_lines
+    else:
+        title, lines = zh_title, zh_lines
+    body = "\n".join(str(line) for line in (lines or []) if line is not None)
+    return str(title or ""), body.strip()
+
+
 def _parse_headers(raw):
     out = {}
     for line in (raw or "").splitlines():
@@ -316,8 +409,8 @@ def send(channel, title, body):
                 return _fail("缺少设备 key")
             url = "%s/%s" % (server, urllib.parse.quote(key))
             status, text = _post_json(url, {
-                "title": title,
-                "body": body,
+                "title": _clip(title, MAX_TITLE_BYTES),
+                "body": _clip(body, MAX_TEXT_BYTES),
                 "group": "qBpanel",
                 "icon": "",
             })
@@ -328,8 +421,11 @@ def send(channel, title, body):
             if not key:
                 return _fail("缺少 SendKey")
             # v3 keys look like SCT...; both forms post to sctapi.ftqq.com
-            url = "https://sctapi.ftqq.com/%s.send" % key
-            status, text = _post_form(url, {"title": title, "desp": body})
+            url = "https://sctapi.ftqq.com/%s.send" % urllib.parse.quote(key, safe="")
+            status, text = _post_form(url, {
+                "title": _clip(title, MAX_TITLE_BYTES),
+                "desp": _clip(body, MAX_TEXT_BYTES),
+            })
             return _result(status, text, expect_json_code=0)
 
         if ctype == "pushplus":
@@ -338,9 +434,10 @@ def send(channel, title, body):
                 return _fail("缺少 token")
             status, text = _post_json("https://www.pushplus.plus/send", {
                 "token": token,
-                "title": title,
-                "content": body,
-                "template": "markdown",
+                "title": _clip(title, MAX_TITLE_BYTES),
+                "content": _clip(body, MAX_TEXT_BYTES),
+                # 正文是纯文本行，用 txt 渲染最稳：markdown 会把「任务：x」当成列表
+                "template": "txt",
             })
             return _result(status, text, expect_json_code=200)
 
@@ -356,8 +453,8 @@ def send(channel, title, body):
                     topics.append(int(x))
             payload = {
                 "appToken": app_token,
-                "content": body,
-                "summary": title[:99],
+                "content": _compose(title, body),
+                "summary": _clip(title or body, 99),
                 "contentType": 1,
             }
             if uids:
@@ -378,19 +475,11 @@ def send(channel, title, body):
             url = "%s/bot%s/sendMessage" % (base, token)
             status, text = _post_json(url, {
                 "chat_id": chat_id,
-                "text": ("%s\n%s" % (title or "", body or "")).strip(),
+                "text": _compose(title, body),
                 "disable_web_page_preview": True,
             })
-            if status < 200 or status >= 300:
-                return _fail("HTTP %d %s" % (status, text[:200]))
             # HTTP 成功只说明请求送达，真正的结果是响应里的 ok 字段
-            try:
-                data = json.loads(text)
-            except Exception:
-                return {"ok": True, "detail": text[:120]}
-            if not data.get("ok"):
-                return _fail("Telegram 返回失败：%s" % (data.get("description") or text[:160]))
-            return {"ok": True, "detail": ""}
+            return _result(status, text, expect_bool_field="ok")
 
         if ctype == "wecom":
             key = (cfg.get("key") or "").strip()
@@ -399,7 +488,7 @@ def send(channel, title, body):
             url = "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=%s" % urllib.parse.quote(key)
             status, text = _post_json(url, {
                 "msgtype": "text",
-                "text": {"content": ("%s\n%s" % (title or "", body or "")).strip()},
+                "text": {"content": _compose(title, body)},
             })
             return _result_errcode(status, text)
 
@@ -410,7 +499,7 @@ def send(channel, title, body):
             url = _dingtalk_url(url, cfg.get("secret") or "")
             status, text = _post_json(url, {
                 "msgtype": "text",
-                "text": {"content": ("%s\n%s" % (title or "", body or "")).strip()},
+                "text": {"content": _compose(title, body)},
             })
             return _result_errcode(status, text)
 
@@ -420,16 +509,28 @@ def send(channel, title, body):
                 return _fail("Webhook 地址无效")
             # Slack 的 mrkdwn 用 * 包裹即加粗；没有标题时只发正文
             text = ("*%s*\n%s" % (title, body or "")).strip() if title else (body or "")
-            status, resp = _post_json(url, {"text": text})
+            status, resp = _post_json(url, {"text": _clip(text, MAX_TEXT_BYTES)})
             return _result(status, resp)
+
+        if ctype == "feishu":
+            url = (cfg.get("url") or "").strip()
+            if not url.startswith("http"):
+                return _fail("Webhook 地址无效")
+            status, text = _post_json(url, _feishu_payload(title, body,
+                                                           cfg.get("secret") or ""))
+            # 飞书的业务结果在 code 里，0 才是成功
+            return _result_errcode(status, text, code_field="code")
+
+        if ctype == "wecom_app":
+            return _send_wecom_app(cfg, title, body)
 
         if ctype == "webhook":
             url = (cfg.get("url") or "").strip()
             if not url.startswith("http"):
                 return _fail("Webhook 地址无效")
             status, text = _post_json(url, {
-                "title": title,
-                "content": body,
+                "title": _clip(title, MAX_TITLE_BYTES),
+                "content": _clip(body, MAX_TEXT_BYTES),
                 "source": "qBpanel",
             }, _parse_headers(cfg.get("headers") or ""))
             return _result(status, text)
@@ -448,24 +549,132 @@ def send(channel, title, body):
         return _fail(exc)
 
 
-def _result(status, text, expect_json_code=None):
+def _feishu_payload(title, body, secret):
+    """飞书文本消息；配了签名密钥时带上 timestamp 与 sign。"""
+    payload = {"msg_type": "text", "content": {"text": _compose(title, body)}}
+    secret = str(secret or "").strip()
+    if secret:
+        stamp = str(int(time.time()))
+        to_sign = ("%s\n%s" % (stamp, secret)).encode("utf-8")
+        digest = hmac.new(to_sign, digestmod=hashlib.sha256).digest()
+        payload["timestamp"] = stamp
+        payload["sign"] = base64.b64encode(digest).decode("ascii")
+    return payload
+
+
+def _wecom_base(cfg):
+    base = str(cfg.get("api_base") or "").strip().rstrip("/") or DEFAULT_WECOM_API
+    if not base.startswith(("http://", "https://")):
+        base = "https://" + base
+    return base
+
+
+def _wecom_token(base, corpid, corpsecret, force=False):
+    """换企业微信 access_token，按 corpid 缓存到过期前 2 分钟。"""
+    if not force:
+        with _TOKEN_LOCK:
+            cached = _TOKEN_CACHE.get(corpid)
+            if cached and cached[1] > time.time():
+                return cached[0], None
+    url = ("%s/cgi-bin/gettoken?corpid=%s&corpsecret=%s"
+           % (base, urllib.parse.quote(corpid), urllib.parse.quote(corpsecret)))
+    try:
+        status, detail = _open(urllib.request.Request(url, method="GET"), 8)
+        data = json.loads(detail)
+    except (urllib.error.URLError, OSError, ValueError) as exc:
+        return None, "获取 access_token 失败：%s" % exc
+    if not isinstance(data, dict) or data.get("errcode") != 0:
+        code = (data or {}).get("errcode") if isinstance(data, dict) else None
+        msg = (data or {}).get("errmsg") if isinstance(data, dict) else ""
+        return None, "%s（errcode %s）" % (msg or "调用失败", code)
+    token = data.get("access_token")
+    if not token:
+        return None, "企业微信未返回 access_token"
+    try:
+        expires = int(data.get("expires_in") or 7200)
+    except (TypeError, ValueError):
+        expires = 7200
+    with _TOKEN_LOCK:
+        _TOKEN_CACHE[corpid] = (token, time.time() + max(60, expires - 120))
+    return token, None
+
+
+def _send_wecom_app(cfg, title, body):
+    """企业微信应用消息：先换 access_token，再发给指定成员。"""
+    corpid = str(cfg.get("corpid") or "").strip()
+    corpsecret = str(cfg.get("corpsecret") or "").strip()
+    agentid = str(cfg.get("agentid") or "").strip()
+    touser = str(cfg.get("touser") or "").strip() or "@all"
+    base = _wecom_base(cfg)
+
+    if not corpid or not corpsecret:
+        return _fail("请填写企业 ID 与应用 Secret")
+    if not agentid.isdigit():
+        return _fail("AgentId 必须是数字")
+
+    payload = {
+        "touser": touser,
+        "msgtype": "text",
+        "agentid": int(agentid),
+        "text": {"content": _compose(title, body)},
+        "safe": 0,
+    }
+    for attempt in (1, 2):
+        token, error = _wecom_token(base, corpid, corpsecret, force=(attempt == 2))
+        if not token:
+            return _fail(error)
+        try:
+            _, detail = _post_json("%s/cgi-bin/message/send?access_token=%s"
+                                   % (base, token), payload)
+            data = json.loads(detail)
+        except (urllib.error.URLError, OSError, ValueError) as exc:
+            return _fail("发送失败：%s" % exc)
+        code = data.get("errcode") if isinstance(data, dict) else None
+        if code == 0:
+            return {"ok": True, "detail": "已下发给 %s" % touser}
+        if code in _TOKEN_INVALID_CODES and attempt == 1:
+            continue
+        hint = "（请检查企业可信 IP 是否包含本机公网 IP）" if code == 60020 else ""
+        msg = (data or {}).get("errmsg") if isinstance(data, dict) else ""
+        return _fail("%s（errcode %s）%s" % (msg or "调用失败", code, hint))
+    return _fail("发送失败")
+
+
+def _result(status, text, expect_json_code=None, expect_bool_field=None):
     if status < 200 or status >= 300:
         return _fail("HTTP %d %s" % (status, text[:200]))
-    if expect_json_code is not None:
-        try:
-            data = json.loads(text)
-        except Exception:
-            return {"ok": True, "detail": text[:120]}
-        code = data.get("code")
-        if code is not None and int(code) != expect_json_code:
-            msg = data.get("message") or data.get("msg") or text[:160]
-            return _fail("服务返回 %s：%s" % (code, msg))
+    if expect_json_code is None and expect_bool_field is None:
+        return {"ok": True, "detail": text[:120]}
+    try:
+        data = json.loads(text)
+    except Exception:
+        return {"ok": True, "detail": text[:120]}
+    if not isinstance(data, dict):
+        return {"ok": True, "detail": text[:120]}
+    if expect_bool_field is not None:
+        flag = data.get(expect_bool_field)
+        if flag is None or bool(flag):
+            return {"ok": True, "detail": ""}
+        reason = data.get("description") or data.get("message") or text[:160]
+        return _fail("Telegram 返回失败：%s" % reason)
+    code = data.get("code")
+    if code is None:
+        return {"ok": True, "detail": text[:120]}
+    try:
+        ok = int(code) == int(expect_json_code)
+    except (TypeError, ValueError):
+        ok = str(code) == str(expect_json_code)
+    if ok:
         return {"ok": True, "detail": ""}
-    return {"ok": True, "detail": text[:120]}
+    msg = data.get("message") or data.get("msg") or text[:160]
+    return _fail("服务返回 %s：%s" % (code, msg))
 
 
-def _result_errcode(status, text):
-    """企业微信与钉钉的成败写在 JSON 的 errcode 里，HTTP 200 也可能是失败。"""
+def _result_errcode(status, text, code_field="errcode"):
+    """企业微信、钉钉与飞书的成败写在 JSON 的业务码里，HTTP 200 也可能是失败。
+
+    code_field 让飞书复用这条：它的成功码在 code 里而不是 errcode。
+    """
     if status < 200 or status >= 300:
         return _fail("HTTP %d %s" % (status, text[:200]))
     try:
@@ -473,9 +682,10 @@ def _result_errcode(status, text):
     except Exception:
         # 拿不到 JSON 就没法判断，按响应体本身当作成功处理
         return {"ok": True, "detail": text[:120]}
-    code = data.get("errcode")
+    code = data.get(code_field)
     if code not in (None, 0, "0"):
-        return _fail("服务返回 %s：%s" % (code, data.get("errmsg") or text[:160]))
+        reason = data.get("errmsg") or data.get("message") or data.get("msg") or text[:160]
+        return _fail("服务返回 %s：%s" % (code, reason))
     return {"ok": True, "detail": ""}
 
 

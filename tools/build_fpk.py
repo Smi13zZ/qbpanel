@@ -156,6 +156,21 @@ def main():
     plat = platform_of()
     wd = args.workdir.rstrip("/")
 
+    # 通知格式的契约：语言跟随 / 11 种渠道 / 字节裁剪 / 任务出错去重。
+    # 这些是「发出去的文字长什么样」，语法与结构检查都看不见，打包前先拦一道。
+    for test_name in ("test_notify_format.py", "test_notify_error_event.py"):
+        test_path = os.path.join(ROOT, "tools", test_name)
+        if not os.path.isfile(test_path):
+            print("skip (missing):", test_name)
+            continue
+        proc = subprocess.run([sys.executable, test_path], capture_output=True,
+                              text=True, encoding="utf-8", errors="replace")
+        if proc.returncode != 0:
+            sys.stderr.write(proc.stdout or "")
+            sys.stderr.write(proc.stderr or "")
+            raise SystemExit("notify format tests failed: %s" % test_name)
+        print("passed:", test_name)
+
     tmp_tar = os.path.join(tempfile.gettempdir(), "qbpanel-src.tar")
     with tarfile.open(tmp_tar, "w") as tf:
         for name in sorted(os.listdir(SRC)):
