@@ -1951,14 +1951,15 @@ class Handler(BaseHTTPRequestHandler):
                     STORE.update_settings(settings)
                     # 更新代理改了立刻生效，不必重启：填完地址马上去点「检查更新」
                     # 就该走新代理，否则用户会以为没保存成功。
+                    # raw / applied 必须在这里就定好初值：下面 token 分支要拿它们
+                    # 判断「代理协议不被支持」，只存 token 的那次请求不会进代理分支，
+                    # 引用未赋值的局部变量会直接抛 UnboundLocalError（整条保存失败）。
+                    raw = ""
+                    applied = ""
                     if "update_proxy" in settings:
                         raw = str(settings.get("update_proxy") or "").strip()
                         applied = set_update_proxy(raw)
                         STORE.update_settings({"update_proxy": applied})
-                    if "update_token" in settings:
-                        # token 保存后立即生效，用户不必重启面板
-                        token = set_update_token(settings.get("update_token") or "")
-                        STORE.update_settings({"update_token": token})
                         if raw and not applied and proxy_unsupported(raw):
                             # 填了不支持的协议：必须说出来，否则用户以为生效了。
                             self.send_json({
@@ -1967,6 +1968,10 @@ class Handler(BaseHTTPRequestHandler):
                                 "settings": STORE.data.get("settings") or {},
                             })
                             return
+                    if "update_token" in settings:
+                        # token 保存后立即生效，用户不必重启面板
+                        token = set_update_token(settings.get("update_token") or "")
+                        STORE.update_settings({"update_token": token})
                 self.send_json({"ok": True, "settings": STORE.data.get("settings") or {}})
             else:
                 self.fail(405, "method not allowed")

@@ -355,13 +355,15 @@
          changelog readable. md.js renders it, escaping the whole body first so
          a hostile release body cannot inject anything. */
       // 配额那一行：后端从 x-ratelimit-* 抓到 quota 挂在 updateInfo 上。
+      // 取词一律走 this.t：模块作用域里没有 t()，写成裸 t(...) 会抛
+      // ReferenceError，而这个 getter 在模板里，异常会把整棵树卸载掉。
       quotaText: function () {
         const q = (this.updateInfo && this.updateInfo.quota) || {};
         if (q.limit === undefined) return "";
-        return t("update.quotaLine", {
+        return this.t("update.quotaLine", {
           remaining: q.remaining === undefined ? "—" : q.remaining,
           limit: q.limit,
-          mode: q.authenticated ? t("update.quotaAuthed") : t("update.quotaAnon"),
+          mode: q.authenticated ? this.t("update.quotaAuthed") : this.t("update.quotaAnon"),
         });
       },
 
@@ -617,12 +619,13 @@
         if (this.updateTokenSaving) return;
         this.updateTokenSaving = true;
         try {
-          const r = await window.API.saveSettings({
-            settings: { update_token: this.updateToken } });
+          // API.saveSettings 自己就会包一层 {settings: …}，这里不能再包，
+          // 否则会往配置里多存一个名叫 settings 的嵌套键。
+          const r = await window.API.saveSettings({ update_token: this.updateToken });
           if (r && r.settings) this.settings = r.settings;
           // 后端会去掉首尾空白（粘过来的 token 常带换行），以返回值为准
           this.updateToken = String((this.settings && this.settings.update_token) || "");
-          this.toast(t(this.updateToken ? "update.tokenSaved" : "update.tokenCleared"));
+          this.toast(this.t(this.updateToken ? "update.tokenSaved" : "update.tokenCleared"));
           // 换了 token，配额也变了：强制重查一次让显示跟上
           this.checkUpdate(true);
         } catch (e) {
@@ -645,9 +648,8 @@
 
         try {
 
-          const r = await window.API.saveSettings({
-
-            settings: { update_proxy: this.updateProxy } });
+          // 同上：API.saveSettings 自己包 {settings: …}，这里只提交字段。
+          const r = await window.API.saveSettings({ update_proxy: this.updateProxy });
 
           if (r && r.settings) this.settings = r.settings;
 
@@ -655,7 +657,7 @@
 
           this.updateProxy = String((this.settings && this.settings.update_proxy) || "");
 
-          this.toast(t(this.updateProxy ? "update.proxySaved" : "update.proxyCleared"));
+          this.toast(this.t(this.updateProxy ? "update.proxySaved" : "update.proxyCleared"));
 
         } catch (e) {
 
@@ -777,8 +779,11 @@ serverName: function () {
           const cfg = await API.config();
           this.appVersion = cfg.app_version || "1.0.0";
           this.settings = Object.assign(this.settings, cfg.settings || {});
-          // 代理输入框跟着已保存的值走：换浏览器打开也能看到当前生效的地址。
+          // 代理与 Token 输入框都跟着已保存的值走：换浏览器打开也能看到当前
+          // 生效的地址、以及 Token 到底存没存上。只回填代理会让 Token 框永远
+          // 是空的，用户以为没保存成功，只能反复重填。
           this.updateProxy = String((cfg.settings && cfg.settings.update_proxy) || "");
+          this.updateToken = String((cfg.settings && cfg.settings.update_token) || "");
           if (!this.settings.theme_mode) this.settings.theme_mode = this.settings.theme || "dark";
 
           const wantedTheme = params.get("theme");
