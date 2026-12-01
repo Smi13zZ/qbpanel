@@ -76,6 +76,9 @@ def default_config():
             "auto_backup_enabled": False,
             "auto_backup_interval_hours": 24,
             "auto_backup_retention_days": 30,
+            # GitHub API token（可选）：匿名额度按出口 IP 每小时 60 次，
+            # 共享出口常抢不到；带上 token 是 5000 次/小时、按 token 计。
+            "update_token": "",
         },
     }
 

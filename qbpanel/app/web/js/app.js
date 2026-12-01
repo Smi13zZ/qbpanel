@@ -354,6 +354,17 @@
          and showed plain text, which threw away the structure that makes a
          changelog readable. md.js renders it, escaping the whole body first so
          a hostile release body cannot inject anything. */
+      // 配额那一行：后端从 x-ratelimit-* 抓到 quota 挂在 updateInfo 上。
+      quotaText: function () {
+        const q = (this.updateInfo && this.updateInfo.quota) || {};
+        if (q.limit === undefined) return "";
+        return t("update.quotaLine", {
+          remaining: q.remaining === undefined ? "—" : q.remaining,
+          limit: q.limit,
+          mode: q.authenticated ? t("update.quotaAuthed") : t("update.quotaAnon"),
+        });
+      },
+
       updateNotes: function () {
         // 优先 notes_md：走发布订阅源兜底时，notes 是给推送用的摊平文本
         // （加粗、列表标记都被去掉了），拿它渲染等于丢了排版。
@@ -598,6 +609,33 @@
       // 只作用于「查新版本」与「下载更新包」。单独一条接口，
 
       // 不走整份 draft 保存：改代理不该连带提交别的设置。
+
+      // ---- GitHub Token ----
+      // 匿名额度按出口 IP 计（60/小时），共享出口常抢不到；带 token 是 5000/小时。
+      // token 只发给 api.github.com，不带去代理或下载地址。
+      saveUpdateToken: async function () {
+        if (this.updateTokenSaving) return;
+        this.updateTokenSaving = true;
+        try {
+          const r = await window.API.saveSettings({
+            settings: { update_token: this.updateToken } });
+          if (r && r.settings) this.settings = r.settings;
+          // 后端会去掉首尾空白（粘过来的 token 常带换行），以返回值为准
+          this.updateToken = String((this.settings && this.settings.update_token) || "");
+          this.toast(t(this.updateToken ? "update.tokenSaved" : "update.tokenCleared"));
+          // 换了 token，配额也变了：强制重查一次让显示跟上
+          this.checkUpdate(true);
+        } catch (e) {
+          this.toast(String(e.message || e), "err");
+        } finally {
+          this.updateTokenSaving = false;
+        }
+      },
+
+      clearUpdateToken: async function () {
+        this.updateToken = "";
+        await this.saveUpdateToken();
+      },
 
       saveUpdateProxy: async function () {
 

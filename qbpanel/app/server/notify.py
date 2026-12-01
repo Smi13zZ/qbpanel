@@ -343,6 +343,57 @@ def _post_form(url, fields, timeout=8):
     return _open(req, timeout)
 
 
+# --------------------------------------------------------------- 渠道上限 ---
+# 各推送渠道的单条长度上限，逐个查官方文档核实。单位是 **UTF-8 字节**：
+# _clip() 按字节裁剪，而"按字符限制"的渠道在纯英文下 1 字符 = 1 字节，
+# 所以字节上限必须 <= 它的字符上限，下表所有值都满足。
+#
+#   渠道         官方上限                本表   说明
+#   dingtalk     4000 字符               3800   钉钉帮助中心：文本 4000 字符
+#   wecom        2048 字节               1900   企业微信：content 超 2048 截断
+#   wecom_app    2048 字节               1900   同上（应用文本消息）
+#   feishu       请求体 20KB             18000  整个请求体上限，留 12%
+#   bark         4096 字节               3900   APNs 单条推送 4KB
+#   slack        40000 字符              12000  text 4 万但 markdown_text 1.2 万，取低
+#   serverchan   32768 字节              31000  desp 最大 32KB
+#   pushplus     20000 字符              19000  内容 2 万字（会员 10 万）
+#   wxpusher     40000 字符/65535 字节   39000  双限，按字符额度吃满
+#   telegram     4096 字符               3900   Bot API text 4096 字符
+#   generic      无                      不裁剪  由接收方决定
+#
+# 元组是 (正文上限, 标题上限)：None 表示该渠道没有这个字段或不裁剪。
+CHANNEL_LIMITS = {
+    "dingtalk":   (3800, None),
+    "wecom":      (1900, None),
+    "wecom_app":  (1900, None),
+    "feishu":     (18000, None),
+    "bark":       (3900, 96),
+    "slack":      (12000, None),
+    "serverchan": (31000, 32),
+    "pushplus":   (19000, 100),
+    "wxpusher":   (39000, 100),
+    "telegram":   (3900, None),
+    "generic":    (None, None),
+}
+
+#: 认不出的渠道按最紧的一档处理，宁可短也不能被服务端拒收。
+DEFAULT_TEXT_BYTES = 1900
+
+
+def channel_limits(kind):
+    """该渠道的 (正文上限, 标题上限)；None 表示不裁剪。"""
+    return CHANNEL_LIMITS.get(str(kind or ""), (DEFAULT_TEXT_BYTES, None))
+
+
+def clip_for(kind, text, is_title=False):
+    """按该渠道自己的上限裁剪。上限为 None 时不裁剪。"""
+    body, title = channel_limits(kind)
+    limit = title if is_title else body
+    if limit is None:
+        return str(text or "")
+    return _clip(text, limit)
+
+
 def _clip(text, max_bytes):
     """按 UTF-8 字节裁剪，并显式说明被截断了。
 
@@ -358,13 +409,13 @@ def _clip(text, max_bytes):
     return raw[:keep].decode("utf-8", "ignore") + suffix
 
 
-def _compose(title, body):
+def _compose(title, body, kind=""):
     """标题 + 正文合成一条纯文本（大多数渠道要的形态）。"""
     title = str(title or "").strip()
     body = str(body or "").strip()
     if title and body:
-        return _clip("%s\n%s" % (title, body), MAX_TEXT_BYTES)
-    return _clip(title or body, MAX_TEXT_BYTES)
+        return clip_for(kind, "%s\n%s" % (title, body))
+    return clip_for(kind, title or body)
 
 
 def normalize_lang(lang):
@@ -391,8 +442,8 @@ def render(zh_title, en_title, zh_lines, en_lines, lang="zh"):
 #: 字节数是硬约束：企业微信单条上限 2048 字节（一个汉字三字节），而正文还有
 #: 当前版本 / 最新版本 / 时间三行，说明留给自己的部分必须在 520 字节以内，
 #: 否则整条会被服务端截断 —— 截断点通常落在最后一行，也就是说明本身。
-NOTES_MAX_LINES = 8
-NOTES_MAX_BYTES = 520
+NOTES_MAX_LINES = 20
+NOTES_MAX_BYTES = 4000
 
 
 def clean_notes(notes, limit_lines=NOTES_MAX_LINES, limit_bytes=NOTES_MAX_BYTES,
@@ -520,10 +571,10 @@ def send(channel, title, body):
                 return _fail("缺少设备 key")
             url = "%s/%s" % (server, urllib.parse.quote(key))
             status, text = _post_json(url, {
-                "title": _clip(title, MAX_TITLE_BYTES),
+                "title": clip_for("bark", title, is_title=True),
                 # Bark 自己的正文上限是 4096 字节，比企业微信（2048）宽松，
                 # 单独放开，不让它跟着最紧的那个渠道一起被砍。
-                "body": _clip(body, BARK_TEXT_BYTES),
+                "body": clip_for("bark", body),
                 "group": "qBpanel",
                 "icon": "",
             })
@@ -536,8 +587,8 @@ def send(channel, title, body):
             # v3 keys look like SCT...; both forms post to sctapi.ftqq.com
             url = "https://sctapi.ftqq.com/%s.send" % urllib.parse.quote(key, safe="")
             status, text = _post_form(url, {
-                "title": _clip(title, MAX_TITLE_BYTES),
-                "desp": _clip(body, MAX_TEXT_BYTES),
+                "title": clip_for("serverchan", title, is_title=True),
+                "desp": clip_for("serverchan", body),
             })
             return _result(status, text, expect_json_code=0)
 
@@ -547,8 +598,8 @@ def send(channel, title, body):
                 return _fail("缺少 token")
             status, text = _post_json("https://www.pushplus.plus/send", {
                 "token": token,
-                "title": _clip(title, MAX_TITLE_BYTES),
-                "content": _clip(body, MAX_TEXT_BYTES),
+                "title": clip_for("pushplus", title, is_title=True),
+                "content": clip_for("pushplus", body),
                 # 正文是纯文本行，用 txt 渲染最稳：markdown 会把「任务：x」当成列表
                 "template": "txt",
             })
@@ -566,8 +617,8 @@ def send(channel, title, body):
                     topics.append(int(x))
             payload = {
                 "appToken": app_token,
-                "content": _compose(title, body),
-                "summary": _clip(title or body, 99),
+                "content": _compose(title, body, "wxpusher"),
+                "summary": clip_for("wxpusher", title or body, is_title=True),
                 "contentType": 1,
             }
             if uids:
@@ -588,7 +639,7 @@ def send(channel, title, body):
             url = "%s/bot%s/sendMessage" % (base, token)
             status, text = _post_json(url, {
                 "chat_id": chat_id,
-                "text": _compose(title, body),
+                "text": _compose(title, body, "telegram"),
                 "disable_web_page_preview": True,
             })
             # HTTP 成功只说明请求送达，真正的结果是响应里的 ok 字段
@@ -601,7 +652,7 @@ def send(channel, title, body):
             url = "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=%s" % urllib.parse.quote(key)
             status, text = _post_json(url, {
                 "msgtype": "text",
-                "text": {"content": _compose(title, body)},
+                "text": {"content": _compose(title, body, "wecom")},
             })
             return _result_errcode(status, text)
 
@@ -612,7 +663,7 @@ def send(channel, title, body):
             url = _dingtalk_url(url, cfg.get("secret") or "")
             status, text = _post_json(url, {
                 "msgtype": "text",
-                "text": {"content": _compose(title, body)},
+                "text": {"content": _compose(title, body, "dingtalk")},
             })
             return _result_errcode(status, text)
 
@@ -622,7 +673,7 @@ def send(channel, title, body):
                 return _fail("Webhook 地址无效")
             # Slack 的 mrkdwn 用 * 包裹即加粗；没有标题时只发正文
             text = ("*%s*\n%s" % (title, body or "")).strip() if title else (body or "")
-            status, resp = _post_json(url, {"text": _clip(text, MAX_TEXT_BYTES)})
+            status, resp = _post_json(url, {"text": clip_for("slack", text)})
             return _result(status, resp)
 
         if ctype == "feishu":
@@ -630,7 +681,7 @@ def send(channel, title, body):
             if not url.startswith("http"):
                 return _fail("Webhook 地址无效")
             status, text = _post_json(url, _feishu_payload(title, body,
-                                                           cfg.get("secret") or ""))
+                                                         cfg.get("secret", "feishu") or ""))
             # 飞书的业务结果在 code 里，0 才是成功
             return _result_errcode(status, text, code_field="code")
 
@@ -642,8 +693,8 @@ def send(channel, title, body):
             if not url.startswith("http"):
                 return _fail("Webhook 地址无效")
             status, text = _post_json(url, {
-                "title": _clip(title, MAX_TITLE_BYTES),
-                "content": _clip(body, MAX_TEXT_BYTES),
+                "title": title,
+                "content": body,
                 "source": "qBpanel",
             }, _parse_headers(cfg.get("headers") or ""))
             return _result(status, text)
@@ -664,7 +715,7 @@ def send(channel, title, body):
 
 def _feishu_payload(title, body, secret):
     """飞书文本消息；配了签名密钥时带上 timestamp 与 sign。"""
-    payload = {"msg_type": "text", "content": {"text": _compose(title, body)}}
+    payload = {"msg_type": "text", "content": {"text": _compose(title, body, "webhook")}}
     secret = str(secret or "").strip()
     if secret:
         stamp = str(int(time.time()))
@@ -729,7 +780,7 @@ def _send_wecom_app(cfg, title, body):
         "touser": touser,
         "msgtype": "text",
         "agentid": int(agentid),
-        "text": {"content": _compose(title, body)},
+        "text": {"content": _compose(title, body, "wecom_app")},
         "safe": 0,
     }
     for attempt in (1, 2):

@@ -388,6 +388,71 @@ def get_update_proxy():
     return UPDATE_PROXY["url"]
 
 
+# ------------------------------------------------------------- GitHub token ---
+# 匿名 API 额度按出口 IP 计，每小时 60 次；家用宽带共享 IP，经常抢不到。
+# 带上 token 是 5000 次/小时、按 token 计，而且走完整 JSON 接口，
+# 不必退到 atom 那种摊平过的 HTML。空串表示不认证。
+UPDATE_TOKEN = {"val": ""}
+
+#: 最近一次 API 响应的配额快照。
+_RATE = {}
+
+
+def set_update_token(value):
+    """由启动流程与设置保存注入；空串回到匿名。"""
+    UPDATE_TOKEN["val"] = str(value or "").strip()
+    return UPDATE_TOKEN["val"]
+
+
+def get_update_token():
+    return UPDATE_TOKEN["val"]
+
+
+def _auth_headers(url):
+    """只有 api.github.com 才带 token。
+
+    安全底线：token 绝不能跟着请求跑到代理、Release 下载地址或任何
+    第三方域名上去 —— 那些地方不归 GitHub 管。
+    """
+    tok = UPDATE_TOKEN["val"]
+    if not tok:
+        return {}
+    if not str(url or "").lower().startswith("https://api.github.com/"):
+        return {}
+    return {"Authorization": "Bearer " + tok}
+
+
+def _remember_rate(headers):
+    """记下 x-ratelimit-*，供界面显示「额度剩余 N」。"""
+    if not headers:
+        return
+    try:
+        limit = headers.get("x-ratelimit-limit")
+        remaining = headers.get("x-ratelimit-remaining")
+        reset = headers.get("x-ratelimit-reset")
+    except AttributeError:
+        return
+    if limit is None and remaining is None:
+        return
+    try:
+        _RATE.clear()
+        if limit is not None:
+            _RATE["limit"] = int(limit)
+        if remaining is not None:
+            _RATE["remaining"] = int(remaining)
+        if reset is not None:
+            _RATE["reset"] = int(reset)
+    except (TypeError, ValueError):
+        pass
+
+
+def quota():
+    """当前配额快照；没查过返回只含 authenticated 的 dict。"""
+    out = dict(_RATE)
+    out["authenticated"] = bool(UPDATE_TOKEN["val"])
+    return out
+
+
 def _update_opener():
     """配了代理就返回带 ProxyHandler 的 opener，否则 None（保持默认行为）。"""
     url = UPDATE_PROXY["url"]
@@ -402,14 +467,17 @@ def http_get(url, timeout=8, accept=None, update_proxy=False):
     headers = {"User-Agent": "qBpanel/" + VERSION}
     if accept:
         headers["Accept"] = accept
+    headers.update(_auth_headers(url))
     req = urllib.request.Request(url, headers=headers)
     if update_proxy:
         opener = _update_opener()
         if opener is not None:
             with opener.open(req, timeout=timeout) as resp:
+                _remember_rate(getattr(resp, "headers", None))
                 return resp.read().decode("utf-8", "replace")
     ctx = ssl.create_default_context()
     with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:
+        _remember_rate(getattr(resp, "headers", None))
         return resp.read().decode("utf-8", "replace")
 
 
@@ -542,6 +610,8 @@ def check_update(force=False):
             return dict(RELEASE_FAIL["payload"])
     out = {
         "ok": True,
+        # 配额快照：界面据此显示「匿名 60/小时」还是「带 token 5000/小时」
+        "quota": quota(),
         "latest": "",
         "has_update": False,
         "notes": "",
@@ -1885,6 +1955,10 @@ class Handler(BaseHTTPRequestHandler):
                         raw = str(settings.get("update_proxy") or "").strip()
                         applied = set_update_proxy(raw)
                         STORE.update_settings({"update_proxy": applied})
+                    if "update_token" in settings:
+                        # token 保存后立即生效，用户不必重启面板
+                        token = set_update_token(settings.get("update_token") or "")
+                        STORE.update_settings({"update_token": token})
                         if raw and not applied and proxy_unsupported(raw):
                             # 填了不支持的协议：必须说出来，否则用户以为生效了。
                             self.send_json({
@@ -2717,6 +2791,12 @@ def main():
         set_update_proxy((STORE.data.get("settings") or {}).get("update_proxy") or "")
     except Exception as _exc:                                    # noqa: BLE001
         log("update proxy init failed: %r" % (_exc,))
+    try:
+        # 匿名额度按出口 IP 计（60/小时），共享出口常常抢不到；
+        # 带上 token 是 5000/小时。
+        set_update_token((STORE.data.get("settings") or {}).get("update_token") or "")
+    except Exception as _exc:                                    # noqa: BLE001
+        log("update token init failed: %r" % (_exc,))
     threading.Thread(target=update_poll_thread, daemon=True).start()
     # The installer replaces this process, so the new process is the first
     # point guaranteed to be after an upgrade has finished. Cleaning here

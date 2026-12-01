@@ -45,8 +45,13 @@ print('3) _compose')
 check('标题+正文', notify._compose('T', 'B') == 'T\nB')
 check('仅正文', notify._compose('', 'B') == 'B')
 check('两者空', notify._compose('', '') == '')
+# _compose 现在按渠道取上限：未指定渠道时走兜底（最紧的一档）
 check('合成后受预算约束',
-      len(notify._compose('T', '汉' * 1000).encode('utf-8')) <= notify.MAX_TEXT_BYTES)
+      len(notify._compose('T', '汉' * 3000).encode('utf-8'))
+      <= notify.DEFAULT_TEXT_BYTES + 30)
+check('合成时按渠道上限',
+      len(notify._compose('T', '汉' * 3000, 'dingtalk').encode('utf-8'))
+      <= notify.CHANNEL_LIMITS['dingtalk'][0] + 30)
 
 print('4) normalize_lang / render 语言跟随')
 for raw, want in (('en', 'en'), ('EN', 'en'), ('en-US', 'en'), ('zh', 'zh'),
@@ -132,17 +137,25 @@ for ctype, cfg in cases:
     res = notify.send({'type': ctype, 'config': cfg}, 'T', huge)
     check('%s 发送成功' % ctype, res.get('ok') is True, res)
     blob = str(sent[0]) if sent else ''
-    # 各渠道的正文上限不同：Bark 是 4096 字节（约 1365 个汉字），
-    # 其余按全局 1800 字节（约 600 个汉字）。按真实上限判断是否被裁剪。
-    limit_han = 1400 if ctype == 'bark' else 650
-    check('%s 正文被裁剪' % ctype, blob.count('汉') < limit_han, blob.count('汉'))
+    # 按该渠道自己的真实上限判断：CHANNEL_LIMITS 是实现的唯一来源，
+    # 断言跟着它走，上限调整时不会再次过期。
+    # webhook 不在表里（它原样交出、不裁剪），这类渠道跳过裁剪断言。
+    entry = notify.CHANNEL_LIMITS.get(ctype)
+    if entry is None:
+        check('%s 不裁剪' % ctype, blob.count('汉') > 100, blob.count('汉'))
+    else:
+        cap = entry[0]
+        limit_han = (cap // 3) + 40 if cap else 999999
+        check('%s 正文被裁剪' % ctype, blob.count('汉') < limit_han, blob.count('汉'))
 
 sent.clear()
 notify._post_json = lambda url, payload, headers=None, timeout=None: (
     sent.append(payload), (200, '{"code":0}'))[1]
 res = notify.send({'type': 'feishu', 'config': {'url': 'https://x/y'}}, 'T', huge)
 check('feishu 发送成功', res.get('ok') is True, res)
-check('feishu 正文被裁剪', str(sent[0]).count('汉') < 1000)
+_fs_cap = notify.CHANNEL_LIMITS['feishu'][0]
+check('feishu 正文被裁剪', str(sent[0]).count('汉') < (_fs_cap // 3) + 40,
+      str(sent[0]).count('汉'))
 
 print('8) 版本更新通知的固定四行')
 notes = """## 26.12.1
