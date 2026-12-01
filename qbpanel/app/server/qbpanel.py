@@ -347,11 +347,67 @@ def describe_error(exc):
     return str(exc) or exc.__class__.__name__
 
 
-def http_get(url, timeout=8, accept=None):
+#: 更新专用代理。只作用于「查新版本」与「下载更新包」——
+#: 用户配它是为了连 GitHub，不是想让整个面板都绕道。
+#: 空串 = 直连。带认证写成 http://user:pass@host:port。
+UPDATE_PROXY = {"url": ""}
+_PROXY_SCHEMES = ("http://", "https://")
+
+
+def normalize_proxy(value):
+    """把用户填的地址收敛成可直接用的形式；不支持或为空返回空串（直连）。
+
+    「填了 host:port 忘了协议」最常见，自动补 http:// —— 否则 urllib 会把它
+    当成相对路径，报一个完全看不懂的错。
+    """
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    if "://" not in text:
+        text = "http://" + text
+    if not text.lower().startswith(_PROXY_SCHEMES):
+        return ""
+    return text
+
+
+def proxy_unsupported(value):
+    """填的值像是代理地址但协议不支持时返回 True（用于给用户提示）。"""
+    text = str(value or "").strip().lower()
+    if not text:
+        return False
+    return "://" in text and not text.startswith(_PROXY_SCHEMES)
+
+
+def set_update_proxy(value):
+    """设置更新专用代理，返回收敛后的值。"""
+    UPDATE_PROXY["url"] = normalize_proxy(value)
+    return UPDATE_PROXY["url"]
+
+
+def get_update_proxy():
+    return UPDATE_PROXY["url"]
+
+
+def _update_opener():
+    """配了代理就返回带 ProxyHandler 的 opener，否则 None（保持默认行为）。"""
+    url = UPDATE_PROXY["url"]
+    if not url:
+        return None
+    return urllib.request.build_opener(
+        urllib.request.ProxyHandler({"http": url, "https": url}),
+        urllib.request.HTTPSHandler(context=ssl.create_default_context()))
+
+
+def http_get(url, timeout=8, accept=None, update_proxy=False):
     headers = {"User-Agent": "qBpanel/" + VERSION}
     if accept:
         headers["Accept"] = accept
     req = urllib.request.Request(url, headers=headers)
+    if update_proxy:
+        opener = _update_opener()
+        if opener is not None:
+            with opener.open(req, timeout=timeout) as resp:
+                return resp.read().decode("utf-8", "replace")
     ctx = ssl.create_default_context()
     with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:
         return resp.read().decode("utf-8", "replace")
@@ -369,7 +425,7 @@ def strip_html(raw):
 
 
 def release_from_api(repo, base):
-    raw = http_get("%s/repos/%s/releases/latest" % (base, repo), accept="application/vnd.github+json")
+    raw = http_get("%s/repos/%s/releases/latest" % (base, repo), accept="application/vnd.github+json", update_proxy=True)
     rel = json.loads(raw)
     tag = str(rel.get("tag_name") or rel.get("name") or "").strip()
     return {
@@ -392,7 +448,7 @@ def release_from_api(repo, base):
 
 
 def release_from_atom(repo):
-    xml = http_get("%s/%s/releases.atom" % (RELEASE_WEB, repo))
+    xml = http_get("%s/%s/releases.atom" % (RELEASE_WEB, repo), update_proxy=True)
     entry = re.search(r"<entry>(.*?)</entry>", xml, re.S)
     if not entry:
         raise ValueError("发布订阅源里没有条目")
@@ -425,7 +481,7 @@ def assets_from_html(repo, tag):
     quota involved, which is what makes one-click update work while rate limited."""
     if not tag:
         return []
-    page = http_get("%s/%s/releases/expanded_assets/%s" % (RELEASE_WEB, repo, urllib.parse.quote(tag)))
+    page = http_get("%s/%s/releases/expanded_assets/%s" % (RELEASE_WEB, repo, urllib.parse.quote(tag)), update_proxy=True)
     out = []
     seen = set()
     # the visible name sits in a nested <span>, so take it from the URL itself
@@ -1379,7 +1435,10 @@ def download_file(url, dest, limit=128 * 1024 * 1024, on_progress=None):
     req = urllib.request.Request(url, headers={"User-Agent": "qBpanel/" + VERSION})
     ctx = ssl.create_default_context()
     total = 0
-    with urllib.request.urlopen(req, timeout=180, context=ctx) as resp, open(part, "wb") as f:
+    opener = _update_opener()
+    resp_ctx = opener.open(req, timeout=180) if opener is not None \
+        else urllib.request.urlopen(req, timeout=180, context=ctx)
+    with resp_ctx as resp, open(part, "wb") as f:
         # GitHub serves a Content-Length for release assets, so the browser can
         # show a real percentage instead of an endless spinner. It can be absent
         # (chunked replies), in which case total stays 0 and the UI falls back to
@@ -1783,6 +1842,20 @@ class Handler(BaseHTTPRequestHandler):
                 settings = body.get("settings")
                 if isinstance(settings, dict):
                     STORE.update_settings(settings)
+                    # 更新代理改了立刻生效，不必重启：填完地址马上去点「检查更新」
+                    # 就该走新代理，否则用户会以为没保存成功。
+                    if "update_proxy" in settings:
+                        raw = str(settings.get("update_proxy") or "").strip()
+                        applied = set_update_proxy(raw)
+                        STORE.update_settings({"update_proxy": applied})
+                        if raw and not applied and proxy_unsupported(raw):
+                            # 填了不支持的协议：必须说出来，否则用户以为生效了。
+                            self.send_json({
+                                "ok": False,
+                                "error": "proxyUnsupported",
+                                "settings": STORE.data.get("settings") or {},
+                            })
+                            return
                 self.send_json({"ok": True, "settings": STORE.data.get("settings") or {}})
             else:
                 self.fail(405, "method not allowed")
@@ -2602,6 +2675,11 @@ def main():
     httpd.allow_reuse_address = True
     threading.Thread(target=backup_thread, daemon=True).start()
     threading.Thread(target=notify_thread, daemon=True).start()
+    # 更新专用代理：启动时读一次配置装到模块上，后台轮询与手动检查都会用它。
+    try:
+        set_update_proxy((STORE.data.get("settings") or {}).get("update_proxy") or "")
+    except Exception as _exc:                                    # noqa: BLE001
+        log("update proxy init failed: %r" % (_exc,))
     threading.Thread(target=update_poll_thread, daemon=True).start()
     # The installer replaces this process, so the new process is the first
     # point guaranteed to be after an upgrade has finished. Cleaning here

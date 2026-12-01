@@ -825,7 +825,7 @@ input[type="number"] { -moz-appearance: textfield; }
 }
 .upspin { flex: 0 0 auto; width: 26px; height: 26px; display: flex; color: var(--text); }
 .upspin svg { width: 26px; height: 26px; animation: qbspin 1s linear infinite; }
-@keyframes qbspin { to { transform: rotate(360deg); } }
+@keyframes qbspin { to { transform: rotate(-360deg); } }
 .uptitle { font-size: 15px; font-weight: 600; margin: 12px 0 6px; text-align: center; }
 .upstage {
   font-size: 12.5px; color: var(--dim); overflow-wrap: anywhere; text-align: center;
@@ -1029,11 +1029,12 @@ canvas { display: block; width: 100%; height: 100%; }
      second row (thumb reach), the close button rides along at the right. */
   .upbanner { gap: 8px; padding: 10px 12px; }
   .upbanner .spacer { display: none; }
-  .upbanner-btn { display: none; }
+  /* 手机端两个按钮同在第二行、左右均分：「查看详情」不再隐藏 */
+  .upbanner-btn { order: 3; flex: 1 1 0; }
   .upbanner-ic { order: 1; }
   .upbanner-text { order: 2; flex: 1 1 calc(100% - 44px); }
   .upbanner-text b { font-size: 13px; }
-  .upbanner .btn.primary { order: 3; flex: 1 1 auto; }
+  .upbanner .btn.primary { order: 3; flex: 1 1 0; }
   .upbanner-x { order: 4; }
   /* 失败提示同样按行拆开：图标 + 文字一行，按钮沉到下一行拉满 */
   .upfail { gap: 8px; padding: 10px 12px; }
@@ -1219,7 +1220,13 @@ canvas { display: block; width: 100%; height: 100%; }
    用 animation 而不是 transition —— 检查是一段持续状态，不是一次性动作。
    关掉动效时退回静止（图标仍在，只是不转）。 */
 .btn .ic.spinning svg { animation: checkSpin .9s linear infinite; }
-@keyframes checkSpin { to { transform: rotate(360deg); } }
+@keyframes checkSpin { to { transform: rotate(-360deg); } }
 @media (prefers-reduced-motion: reduce) {
   .btn .ic.spinning svg { animation: none; }
 }
+
+/* 更新代理：与上面的说明用一条细线隔开，表示这是可选的高级设置。 */
+.proxybox {
+  margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--border);
+}
+.proxyhead { font-size: 13.5px; font-weight: 600; margin-bottom: 4px; }

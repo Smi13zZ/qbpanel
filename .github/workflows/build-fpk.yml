@@ -112,8 +112,6 @@ jobs:
             flag && /^## / {exit}
             flag {print}
           ' CHANGELOG.md > /tmp/release-body.md
-          printf '\n### 安装\n\n1. 下载下方 `%s-%s-fnos-%s.fpk`\n2. 飞牛 fnOS → 应用中心 → 手动安装 → 选择该文件\n3. 已在旧版本的，可以直接在「设置 → 更新」里点一键更新\n' \
-            "${{ steps.meta.outputs.app }}" "$ver" "${{ steps.meta.outputs.platform }}" >> /tmp/release-body.md
           echo "----- release body -----"
           cat /tmp/release-body.md
 

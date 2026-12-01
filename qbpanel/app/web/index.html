@@ -6,7 +6,7 @@
 <meta name="color-scheme" content="light dark">
 <title>qBpanel</title>
 <link rel="icon" href="./images/icon.svg">
-<link rel="stylesheet" href="./style.css?v=26.12.0">
+<link rel="stylesheet" href="./style.css?v=26.12.1">
 </head>
 <body>
 <div id="app" v-cloak>
@@ -1005,7 +1005,7 @@
               </button>
               <button class="btn sm primary" type="button" v-if="updateNew"
                       :disabled="updateInstalling" @click="installUpdate">
-                <span class="ic" v-html="ic('download')"></span>{{ updateInstalling ? t('update.installing') : t('update.oneClick') }}
+                <span class="ic" v-html="ic('rocket')"></span>{{ updateInstalling ? t('update.installing') : t('update.oneClick') }}
               </button>
             </div>
           </div>
@@ -1035,6 +1035,17 @@
           </dl>
           <div class="hint" style="margin-top:12px">{{ t(updateRollbackReady ? 'update.hint' : 'update.hintNoRollback') }}</div>
           <div class="hint">{{ t('update.autoCheck') }}</div>
+          <div class="proxybox">
+            <div class="proxyhead">{{ t('update.proxyTitle') }}</div>
+            <div class="hint" style="margin:0 0 8px">{{ t('update.proxyDesc') }}</div>
+            <div class="row wrap" style="gap:8px;align-items:center">
+              <input class="input mono" type="text" style="flex:1 1 220px" :placeholder="t('update.proxyPlaceholder')"
+                     v-model="updateProxy" @keyup.enter="saveUpdateProxy">
+              <button class="btn sm" type="button" :disabled="updateProxySaving" @click="saveUpdateProxy">{{ t('update.proxySave') }}</button>
+              <button class="btn sm" type="button" v-if="updateProxy" @click="clearUpdateProxy">{{ t('update.proxyClear') }}</button>
+            </div>
+            <div class="hint" style="margin-top:8px">{{ t('update.proxyHint') }}</div>
+          </div>
         </div>
       </template>
 
@@ -1520,11 +1531,11 @@
 </div>
 
 <script src="./lib/vue.global.prod.js"></script>
-<script src="./js/i18n.js?v=26.12.0"></script>
-<script src="./js/util.js?v=26.12.0"></script>
-<script src="./js/api.js?v=26.12.0"></script>
-<script src="./js/md.js?v=26.12.0"></script>
-<script src="./js/charts.js?v=26.12.0"></script>
-<script src="./js/app.js?v=26.12.0"></script>
+<script src="./js/i18n.js?v=26.12.1"></script>
+<script src="./js/util.js?v=26.12.1"></script>
+<script src="./js/api.js?v=26.12.1"></script>
+<script src="./js/md.js?v=26.12.1"></script>
+<script src="./js/charts.js?v=26.12.1"></script>
+<script src="./js/app.js?v=26.12.1"></script>
 </body>
 </html>

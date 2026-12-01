@@ -158,7 +158,8 @@ def main():
 
     # 通知格式的契约：语言跟随 / 11 种渠道 / 字节裁剪 / 任务出错去重。
     # 这些是「发出去的文字长什么样」，语法与结构检查都看不见，打包前先拦一道。
-    for test_name in ("test_notify_format.py", "test_notify_error_event.py"):
+    for test_name in ("test_notify_format.py", "test_notify_error_event.py",
+                  "test_proxy_consistency.py"):
         test_path = os.path.join(ROOT, "tools", test_name)
         if not os.path.isfile(test_path):
             print("skip (missing):", test_name)

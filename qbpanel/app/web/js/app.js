@@ -42,6 +42,7 @@
     sortAsc: svg('<path d="M12 19V5"/><path d="M6 11l6-6 6 6"/>', 16),
     sortDesc: svg('<path d="M12 5v14"/><path d="M6 13l6 6 6-6"/>', 16),
     download: svg('<path d="M12 3v12"/><path d="m7 11 5 5 5-5"/><path d="M4 20h16"/>', 16),
+    rocket: svg('<path d="M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09z"/><path d="m12 15-3-3a22 22 0 0 1 2-3.95A12.88 12.88 0 0 1 22 2c0 2.72-.78 6.5-6 9a22.35 22.35 0 0 1-3.95 2z"/><path d="M9 12H4s.55-3.03 2-4c1.62-1.08 5 0 5 0"/><path d="M12 15v5s3.03-.55 4-2c1.08-1.62 0-5 0-5"/>'),
     folder: svg('<path d="M3 7a2 2 0 0 1 2-2h3.6l2 2.5H19a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>', 16),
   };
 
@@ -236,6 +237,8 @@
         storageLoading: false,
         storageBusy: "",
         updateInfo: null,
+        // 更新代理：界面草稿，保存后由后端收敛过的值回填。
+        updateProxy: "", updateProxySaving: false,
         updateError: "",
         updateChecking: false,
         updateBanner: true,
@@ -586,6 +589,55 @@
     },
 
     methods: {
+
+      // ---- 更新代理 ----
+
+      // 只作用于「查新版本」与「下载更新包」。单独一条接口，
+
+      // 不走整份 draft 保存：改代理不该连带提交别的设置。
+
+      saveUpdateProxy: async function () {
+
+        if (this.updateProxySaving) return;
+
+        this.updateProxySaving = true;
+
+        try {
+
+          const r = await window.API.saveSettings({
+
+            settings: { update_proxy: this.updateProxy } });
+
+          if (r && r.settings) this.settings = r.settings;
+
+          // 后端会收敛地址，以它返回的为准
+
+          this.updateProxy = String((this.settings && this.settings.update_proxy) || "");
+
+          this.toast(t(this.updateProxy ? "update.proxySaved" : "update.proxyCleared"));
+
+        } catch (e) {
+
+          this.toast(String(e.message || e), "err");
+
+        } finally {
+
+          this.updateProxySaving = false;
+
+        }
+
+      },
+
+
+      clearUpdateProxy: async function () {
+
+        this.updateProxy = "";
+
+        await this.saveUpdateProxy();
+
+      },
+
+
       ic: function (name) { return ICONS[name] || ""; },
 
       t: function (key, vars) {
@@ -684,6 +736,8 @@ serverName: function () {
           const cfg = await API.config();
           this.appVersion = cfg.app_version || "1.0.0";
           this.settings = Object.assign(this.settings, cfg.settings || {});
+          // 代理输入框跟着已保存的值走：换浏览器打开也能看到当前生效的地址。
+          this.updateProxy = String((cfg.settings && cfg.settings.update_proxy) || "");
           if (!this.settings.theme_mode) this.settings.theme_mode = this.settings.theme || "dark";
 
           const wantedTheme = params.get("theme");
