@@ -150,7 +150,8 @@ notes = """## 26.12.1
 - 第二条说明
 """
 t, b = notify.update_message('qBpanel', '26.11.25', '26.12.1', notes, 'zh')
-check('标题不带版本号', t == 'qBpanel 有新版本', t)
+# 标题只写「有新版本」：软件名在通知组/频道上已有，版本号在正文第一行就有。
+check('标题不带软件名与版本号', t == '有新版本' and 'qBpanel' not in t, t)
 lines = b.split('\n')
 check('当前版本行', lines[0] == '当前版本：26.11.25', lines[0])
 check('最新版本行', lines[1] == '最新版本：26.12.1', lines[1])
@@ -161,7 +162,7 @@ check('markdown 标记被清掉', '#' not in b and '**' not in b and '- ' not in
 check('说明内容保留', '第一条说明' in b and '第二条说明' in b, b)
 
 t_en, b_en = notify.update_message('qBpanel', '26.11.25', '26.12.1', notes, 'en')
-check('英文标题', t_en == 'qBpanel has a new version', t_en)
+check('英文标题', t_en == 'New version available' and 'qBpanel' not in t_en, t_en)
 check('英文四行', b_en.split('\n')[0].startswith('Current version: ')
       and b_en.split('\n')[1].startswith('Latest version: ')
       and b_en.split('\n')[2].startswith('Time: ')
