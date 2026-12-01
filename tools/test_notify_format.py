@@ -132,7 +132,10 @@ for ctype, cfg in cases:
     res = notify.send({'type': ctype, 'config': cfg}, 'T', huge)
     check('%s 发送成功' % ctype, res.get('ok') is True, res)
     blob = str(sent[0]) if sent else ''
-    check('%s 正文被裁剪' % ctype, blob.count('汉') < 1000, blob.count('汉'))
+    # 各渠道的正文上限不同：Bark 是 4096 字节（约 1365 个汉字），
+    # 其余按全局 1800 字节（约 600 个汉字）。按真实上限判断是否被裁剪。
+    limit_han = 1400 if ctype == 'bark' else 650
+    check('%s 正文被裁剪' % ctype, blob.count('汉') < limit_han, blob.count('汉'))
 
 sent.clear()
 notify._post_json = lambda url, payload, headers=None, timeout=None: (
@@ -151,7 +154,8 @@ notes = """## 26.12.1
 """
 t, b = notify.update_message('qBpanel', '26.11.25', '26.12.1', notes, 'zh')
 # 标题只写「有新版本」：软件名在通知组/频道上已有，版本号在正文第一行就有。
-check('标题不带软件名与版本号', t == '有新版本' and 'qBpanel' not in t, t)
+# 标题带软件名（通知列表里靠它分辨来源）；重复的是说明首行那串，已单独去掉。
+check('标题是「qBpanel 有新版本」', t == 'qBpanel 有新版本', t)
 lines = b.split('\n')
 check('当前版本行', lines[0] == '当前版本：26.11.25', lines[0])
 check('最新版本行', lines[1] == '最新版本：26.12.1', lines[1])
@@ -162,7 +166,7 @@ check('markdown 标记被清掉', '#' not in b and '**' not in b and '- ' not in
 check('说明内容保留', '第一条说明' in b and '第二条说明' in b, b)
 
 t_en, b_en = notify.update_message('qBpanel', '26.11.25', '26.12.1', notes, 'en')
-check('英文标题', t_en == 'New version available' and 'qBpanel' not in t_en, t_en)
+check('英文标题', t_en == 'qBpanel has a new version', t_en)
 check('英文四行', b_en.split('\n')[0].startswith('Current version: ')
       and b_en.split('\n')[1].startswith('Latest version: ')
       and b_en.split('\n')[2].startswith('Time: ')
