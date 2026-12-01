@@ -1037,14 +1037,14 @@
           <div class="hint">{{ t('update.autoCheck') }}</div>
           <div class="proxybox">
             <div class="proxyhead">{{ t('update.proxyTitle') }}</div>
-            <div class="hint" style="margin:0 0 8px">{{ t('update.proxyDesc') }}</div>
-            <div class="row wrap" style="gap:8px;align-items:center">
-              <input class="input mono" type="text" style="flex:1 1 220px" :placeholder="t('update.proxyPlaceholder')"
+            <div class="hint proxy-hint-top">{{ t('update.proxyDesc') }}</div>
+            <div class="row wrap proxy-row">
+              <input class="input mono proxy-input" type="text" :placeholder="t('update.proxyPlaceholder')"
                      v-model="updateProxy" @keyup.enter="saveUpdateProxy">
               <button class="btn sm" type="button" :disabled="updateProxySaving" @click="saveUpdateProxy">{{ t('update.proxySave') }}</button>
               <button class="btn sm" type="button" v-if="updateProxy" @click="clearUpdateProxy">{{ t('update.proxyClear') }}</button>
             </div>
-            <div class="hint" style="margin-top:8px">{{ t('update.proxyHint') }}</div>
+            <div class="hint proxy-hint-bottom">{{ t('update.proxyHint') }}</div>
           </div>
         </div>
       </template>
