@@ -141,6 +141,60 @@ res = notify.send({'type': 'feishu', 'config': {'url': 'https://x/y'}}, 'T', hug
 check('feishu 发送成功', res.get('ok') is True, res)
 check('feishu 正文被裁剪', str(sent[0]).count('汉') < 1000)
 
+print('8) 版本更新通知的固定四行')
+notes = """## 26.12.1
+
+**修好了某件事**
+
+- 第一条说明
+- 第二条说明
+"""
+t, b = notify.update_message('qBpanel', '26.11.25', '26.12.1', notes, 'zh')
+check('标题不带版本号', t == 'qBpanel 有新版本', t)
+lines = b.split('\n')
+check('当前版本行', lines[0] == '当前版本：26.11.25', lines[0])
+check('最新版本行', lines[1] == '最新版本：26.12.1', lines[1])
+check('时间行', lines[2].startswith('时间：'), lines[2])
+check('更新说明行', lines[3].startswith('更新说明：'), lines[3])
+check('说明里的版本号标题被丢掉', '26.12.1' not in b.split('\n')[3], b)
+check('markdown 标记被清掉', '#' not in b and '**' not in b and '- ' not in b, b)
+check('说明内容保留', '第一条说明' in b and '第二条说明' in b, b)
+
+t_en, b_en = notify.update_message('qBpanel', '26.11.25', '26.12.1', notes, 'en')
+check('英文标题', t_en == 'qBpanel has a new version', t_en)
+check('英文四行', b_en.split('\n')[0].startswith('Current version: ')
+      and b_en.split('\n')[1].startswith('Latest version: ')
+      and b_en.split('\n')[2].startswith('Time: ')
+      and b_en.split('\n')[3].startswith('Release notes: '), b_en)
+check('英文正文无中文标签', '当前版本' not in b_en and '最新版本' not in b_en, b_en)
+
+t, b = notify.update_message('qBpanel', '1.0', '2.0', '', 'zh')
+check('没有更新说明时写（无）', '更新说明：（无）' in b, b)
+long_notes = '\n'.join('- 第 %d 条' % i for i in range(1, 40))
+t, b = notify.update_message('qBpanel', '1.0', '2.0', long_notes, 'zh')
+check('超长说明被截断', b.count('条') <= notify.NOTES_MAX_LINES + 1, b.count('条'))
+check('截断后有省略号', '…' in b, b[-40:])
+check('整体不超预算', len(b.encode('utf-8')) <= notify.MAX_TEXT_BYTES)
+
+print('9) 测试通知：标题「通知测试」，正文写渠道名')
+t, b = notify.test_message('qBpanel', '手机', 'zh', type_label='Bark')
+check('中文标题叫通知测试', t == 'qBpanel 通知测试', t)
+check('不再叫测试通知', '测试通知' not in t, t)
+check('正文第一行是渠道', b.split('\n')[0] == '渠道：手机', b)
+check('正文含内容说明', '内容：' in b, b)
+check('正文含时间', b.split('\n')[-1].startswith('时间：'), b)
+
+t, b = notify.test_message('qBpanel', '手机', 'en', type_label='Bark')
+check('英文标题', t == 'qBpanel notification test', t)
+check('英文界面中文渠道名换成类型名', b.split('\n')[0] == 'Channel: Bark', b)
+check('英文正文无中文', '渠道' not in b and '手机' not in b, b)
+
+t, b = notify.test_message('qBpanel', 'my-phone', 'en', type_label='Bark')
+check('英文名照用', 'my-phone' in b, b)
+
+t, b = notify.test_message('qBpanel', '', 'zh', type_label='钉钉机器人')
+check('没有渠道名时用类型名', '渠道：钉钉机器人' in b, b)
+
 print('')
 if FAILS:
     print('FAILED: ' + ', '.join(FAILS))

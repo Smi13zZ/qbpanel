@@ -701,14 +701,8 @@ def notify_update_event(info):
         state["last_update_notified"] = latest
         save_notify_state(state)
     lang = ui_lang()
-    stamp = time.strftime("%Y-%m-%d %H:%M:%S")
-    title, body = notify.render(
-        "qBpanel %s 可用" % latest, "qBpanel %s available" % latest,
-        ["当前版本 v%s，可在面板「设置 → 更新」里一键升级。" % VERSION,
-         "时间：%s" % stamp],
-        ["Installed v%s. Open Settings → Update to upgrade." % VERSION,
-         "Time: %s" % stamp],
-        lang)
+    title, body = notify.update_message(
+        "qBpanel", VERSION, latest, (info or {}).get("notes") or "", lang)
     dispatch(title, body, event="update")
 
 
@@ -815,6 +809,7 @@ def apply_completions(state, srv, items, multi, out):
     """
     sid = srv.get("id") or ""
     name = srv.get("name") or srv.get("url") or sid
+    lang = ui_lang()
     bucket = notify_server_bucket(state, sid)
     done = bucket["done"]
     seen = bucket["seen"]
@@ -839,15 +834,15 @@ def apply_completions(state, srv, items, multi, out):
             if path:
                 zh_lines.append("路径：%s" % path)
                 en_lines.append("Saved to: %s" % path)
-            title, body = notify.render(
-                "qBpanel 下载完成：%s" % tname, "qBpanel download complete: %s" % tname,
-                zh_lines, en_lines, lang)
             if multi:
-                # 管着多台下载器时必须带来源，否则分不清是哪台完成的
-                title = "[%s] %s" % (name, title)
-                prefix = "服务器：%s" % name if notify.normalize_lang(lang) == "zh" \
-                    else "Server: %s" % name
-                body = "%s\n%s" % (prefix, body)
+                # 管着多台下载器时必须带来源，否则分不清是哪台完成的。
+                # 来源写在正文里而不是标题：标题前缀会把任务本身的含义挤到
+                # 手机通知横幅的第二行，收件人扫一眼只看得到服务器名。
+                zh_lines.insert(0, "服务器：%s" % name)
+                en_lines.insert(0, "Server: %s" % name)
+            title, body = notify.render(
+                "qBpanel 下载完成", "qBpanel download complete",
+                zh_lines, en_lines, lang)
             out.append((title, body, name))
             done[h] = int(time.time())
             seen.pop(h, None)
@@ -907,14 +902,13 @@ def apply_errors(state, srv, items, multi, out):
         if path:
             zh_lines.append("路径：%s" % path)
             en_lines.append("Saved to: %s" % path)
-        title, body = notify.render(
-            "qBpanel 任务出错：%s" % tname, "qBpanel task failed: %s" % tname,
-            zh_lines, en_lines, ui_lang())
         if multi:
-            title = "[%s] %s" % (name, title)
-            prefix = "服务器：%s" % label if notify.normalize_lang(ui_lang()) == "zh" \
-                else "Server: %s" % label
-            body = "%s\n%s" % (prefix, body)
+            # 同上：来源放正文首行，标题保持纯事件名
+            zh_lines.insert(0, "服务器：%s" % label)
+            en_lines.insert(0, "Server: %s" % label)
+        title, body = notify.render(
+            "qBpanel 任务出错", "qBpanel task failed",
+            zh_lines, en_lines, ui_lang())
         out.append((title, body, label))
         err[h] = low
         changed = True
@@ -2109,17 +2103,13 @@ class Handler(BaseHTTPRequestHandler):
             if not ch:
                 self.fail(404, "channel not found")
                 return
-            cname = ch.get("name") or ch.get("type") or ""
-            stamp = time.strftime("%Y-%m-%d %H:%M:%S")
-            title, body = notify.render(
-                "qBpanel 测试通知", "qBpanel test notification",
-                ["收到这条消息说明「%s」渠道配置正确。" % (cname or "该"),
-                 "下载完成、任务出错与版本更新会推送到这里。",
-                 "时间：%s" % stamp],
-                ["If you can read this, the '%s' channel is working." % (cname or "this"),
-                 "Completion, failure and update events arrive here.",
-                 "Time: %s" % stamp],
-                ui_lang())
+            lang_now = ui_lang()
+            type_meta = notify.CHANNEL_TYPES.get(str(ch.get("type") or "")) or {}
+            type_label = (type_meta.get("label_en") if notify.normalize_lang(lang_now) == "en"
+                          else type_meta.get("label_zh")) or str(ch.get("type") or "")
+            title, body = notify.test_message(
+                "qBpanel", str(ch.get("name") or ""), lang_now,
+                type_label=str(type_label))
             res = notify.send(ch, title, body)
             record_delivery(ch, title, body, "test", res)
             self.send_json({"ok": bool(res.get("ok")), "result": res})

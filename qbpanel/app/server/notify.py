@@ -19,6 +19,7 @@ import base64
 import hashlib
 import hmac
 import json
+import re
 import ssl
 import threading
 import time
@@ -377,6 +378,105 @@ def render(zh_title, en_title, zh_lines, en_lines, lang="zh"):
     body = "\n".join(str(line) for line in (lines or []) if line is not None)
     return str(title or ""), body.strip()
 
+
+# --------------------------------------------------------------------------
+# 固定排版的三类消息
+# --------------------------------------------------------------------------
+#: 更新说明留在消息里的行数与字节上限。Release 正文动辄几十行，整段塞进手机
+#: 通知会被折叠成「点击展开」，读者反而看不到重点。
+NOTES_MAX_LINES = 12
+NOTES_MAX_BYTES = 600
+
+
+def clean_notes(notes, limit_lines=NOTES_MAX_LINES, limit_bytes=NOTES_MAX_BYTES,
+                drop_heading=""):
+    """把 Release 正文收成手机上能读完的几行纯文本。
+
+    去掉 markdown 标记（#、**、反引号、列表符）与空行：这些在短信式通知里
+    不渲染，留着只会变成一堆符号。drop_heading 用来丢掉开头那行版本号 ——
+    正文上面已经写了「最新版本」，再说一遍只是占掉一行手机屏幕。
+    """
+    text = str(notes or "").replace("\r\n", "\n").replace("\r", "\n")
+    heading = str(drop_heading or "").strip()
+    variants = {heading, "v" + heading, "V" + heading} if heading else set()
+    version_like = re.compile(r"^[vV]?\d+(?:\.\d+){1,3}$")
+    out = []
+    for raw in text.split("\n"):
+        line = raw.strip()
+        if not line:
+            continue
+        line = re.sub(r"^#{1,6}\s*", "", line)
+        line = line.replace("**", "").replace("`", "")
+        line = re.sub(r"^[-*+]\s+", "", line)
+        line = line.strip()
+        if not line:
+            continue
+        # 开头那行版本号：正文已经写了「最新版本」，再说一遍只是占掉一行
+        # 手机屏幕。发布说明的标题行有时与 tag 不完全同形（多了 v、少了补丁
+        # 位），所以既比对本条版本号，也认得「长得像版本号」的那一行。
+        if not out and (line in variants or version_like.match(line)):
+            continue
+        out.append(line)
+        if len(out) >= limit_lines:
+            out.append("…")
+            break
+    joined = "\n".join(out)
+    return _clip(joined, limit_bytes) if joined else ""
+
+
+def update_message(app, current, latest, notes, lang="zh", when=""):
+    """版本更新通知的统一排版，返回 (title, body)。
+
+    固定四行：当前版本 / 最新版本 / 时间 / 更新说明。标题里不再带版本号 ——
+    两个版本号紧挨着出现在正文里，标题再写一遍只会被手机的通知横幅截断。
+    """
+    lang = normalize_lang(lang)
+    when = when or time.strftime("%Y-%m-%d %H:%M:%S")
+    detail = clean_notes(notes, drop_heading=latest)
+    if lang == "en":
+        title = "%s has a new version" % app
+        lines = ["Current version: %s" % (current or "unknown"),
+                 "Latest version: %s" % (latest or "unknown"),
+                 "Time: %s" % when,
+                 "Release notes: %s" % (detail or "(none)")]
+    else:
+        title = "%s 有新版本" % app
+        lines = ["当前版本：%s" % (current or "未知"),
+                 "最新版本：%s" % (latest or "未知"),
+                 "时间：%s" % when,
+                 "更新说明：%s" % (detail or "（无）")]
+    return title, "\n".join(lines)
+
+
+def _has_cjk(text):
+    return bool(re.search(r"[\u4e00-\u9fff]", str(text or "")))
+
+
+def test_message(app, channel_name, lang="zh", type_label="", when=""):
+    """测试通知的固定排版，返回 (title, body)。
+
+    标题统一用「通知测试」，正文写清这条消息是从哪个渠道配置发出来的 ——
+    手上开着好几个渠道时，光看「测试成功」分不出是哪一条通了。
+    """
+    lang = normalize_lang(lang)
+    when = when or time.strftime("%Y-%m-%d %H:%M:%S")
+    name = str(channel_name or "").strip()
+    label = str(type_label or "").strip()
+    if lang == "en":
+        # 英文界面下渠道名若是中文就换成渠道类型的英文名：英文消息里夹一行
+        # 中文，比不写渠道名更让人困惑。
+        shown = name if (name and not _has_cjk(name)) else (label or name or "this channel")
+        title = "%s notification test" % app
+        lines = ["Channel: %s" % shown,
+                 "Content: this message confirms the channel works.",
+                 "Time: %s" % when]
+    else:
+        shown = name or label or "未命名"
+        title = "%s 通知测试" % app
+        lines = ["渠道：%s" % shown,
+                 "内容：收到这条消息说明该渠道配置正确。",
+                 "时间：%s" % when]
+    return title, "\n".join(lines)
 
 def _parse_headers(raw):
     out = {}

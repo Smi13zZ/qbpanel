@@ -38,7 +38,9 @@ out, changed = run(st, items)
 check('推了 1 条', len(out) == 1, out)
 check('有变更标记', changed is True)
 title, body, name = out[0]
-check('标题含任务名', 'a.mkv' in title, title)
+check('标题只有事件名', title == 'qBpanel 任务出错', title)
+check('标题不含任务名', 'a.mkv' not in title, title)
+check('正文任务名带「任务：」', '任务：a.mkv' in body, body)
 check('正文含原因', '原因' in body or 'Reason' in body, body)
 check('带来源服务器', name == 'dsm', name)
 
@@ -75,13 +77,14 @@ out, _ = run(st, mf)
 check('推了 1 条', len(out) == 1, out)
 check('原因写明文件缺失', '文件缺失' in out[0][1] or 'missing' in out[0][1].lower(), out[0][1])
 
-print('7) 多服务器时标题带来源前缀')
+print('7) 多服务器时来源写进正文，标题保持纯事件名')
 st = fresh_state()
 out = []
 Q.apply_errors(st, SRV, [{'hash': 'H6', 'name': 'multi.mkv', 'state': 'error', 'size': 1}],
                True, out)
-check('标题有 [dsm] 前缀', out[0][0].startswith('[dsm]'), out[0][0])
-check('正文带服务器行', '服务器' in out[0][1] or 'Server' in out[0][1], out[0][1])
+check('标题不带 [dsm] 前缀', not out[0][0].startswith('[dsm]'), out[0][0])
+check('标题仍是纯事件名', out[0][0] == 'qBpanel 任务出错', out[0][0])
+check('正文首行是服务器', out[0][1].split('\n')[0] == '服务器：dsm', out[0][1])
 
 print('8) 任务消失后清掉记录，状态文件不会无限涨')
 st = fresh_state()
@@ -102,6 +105,30 @@ check('仍有 seen', isinstance(bucket.get('seen'), dict))
 print('10) 默认开关里 on_error 是开的')
 cfg = Q.default_notify_settings()
 check('on_error 默认开', cfg.get('on_error') is True, cfg)
+
+print('11) 下载完成：标题只写事件名，任务名进正文')
+st = fresh_state()
+out = []
+# 首次见到只建基线，第二轮才算完成
+Q.apply_completions(st, SRV, [{'hash': 'H8', 'name': 'movie.mkv', 'size': 100,
+                               'progress': 0.5}], False, out)
+Q.apply_completions(st, SRV, [{'hash': 'H8', 'name': 'movie.mkv', 'size': 100,
+                               'progress': 1.0}], False, out)
+check('推了 1 条', len(out) == 1, out)
+check('标题只有事件名', out[0][0] == 'qBpanel 下载完成', out[0][0])
+check('标题不含任务名', 'movie.mkv' not in out[0][0], out[0][0])
+check('正文任务名带「任务：」', '任务：movie.mkv' in out[0][1], out[0][1])
+
+st = fresh_state()
+out = []
+Q.apply_completions(st, SRV, [{'hash': 'H9', 'name': 'multi.mkv', 'size': 100,
+                               'progress': 0.5}], True, out)
+Q.apply_completions(st, SRV, [{'hash': 'H9', 'name': 'multi.mkv', 'size': 100,
+                               'progress': 1.0}], True, out)
+check('多服务器标题无 [dsm]', not out[0][0].startswith('[dsm]'), out[0][0])
+check('多服务器标题仍是纯事件名', out[0][0] == 'qBpanel 下载完成', out[0][0])
+check('多服务器正文首行是服务器',
+      out[0][1].split('\n')[0] == '服务器：dsm', out[0][1])
 
 print('')
 if FAILS:
