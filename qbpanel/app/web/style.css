@@ -634,7 +634,14 @@ input[type="number"] { -moz-appearance: textfield; }
 .relnotes ul, .relnotes ol { margin: 0 0 8px; padding-left: 20px; }
 .relnotes li { margin: 2px 0; }
 .relnotes li > p { margin: 0; }
-.relnotes strong { color: var(--text); font-weight: 600; }
+/* 正文里的 <strong> 要用「颜色 + 笔画」两重手段强调。只有单一中文字体、
+   没有粗体字形的设备上，600 是浏览器合成的描边，小字号下几乎看不出差别 ——
+   加字重到 700 再补一点描边才看得出来。描边走 em，跟随字号缩放。 */
+.relnotes strong {
+  color: var(--text);
+  font-weight: 700;
+  -webkit-text-stroke: .022em currentColor;
+}
 .relnotes a { color: var(--accent-bar); text-decoration: none; }
 .relnotes a:hover { text-decoration: underline; }
 .relnotes code {

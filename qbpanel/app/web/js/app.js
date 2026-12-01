@@ -355,7 +355,10 @@
          changelog readable. md.js renders it, escaping the whole body first so
          a hostile release body cannot inject anything. */
       updateNotes: function () {
-        const raw = (this.updateInfo && this.updateInfo.notes) || "";
+        // 优先 notes_md：走发布订阅源兜底时，notes 是给推送用的摊平文本
+        // （加粗、列表标记都被去掉了），拿它渲染等于丢了排版。
+        const raw = (this.updateInfo &&
+          (this.updateInfo.notes_md || this.updateInfo.notes)) || "";
         if (!raw) return "";
         if (window.MD) return window.MD.render(raw);
         return String(raw)

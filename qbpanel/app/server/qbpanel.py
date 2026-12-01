@@ -424,6 +424,38 @@ def strip_html(raw):
     return re.sub(r"\n{3,}", "\n\n", text).strip()
 
 
+
+def _html_to_markdown(raw):
+    """把订阅源里的 HTML 正文转回 Markdown，供面板渲染。
+
+    与 _strip_html 的分工：那个是给推送用的纯文本（通知里不渲染标记，
+    留着 ** 只会变成一堆符号）；面板是把正文当 Markdown 渲染的，
+    摊平后加粗、列表全丢，只剩裸文本，协议头还会被前端认成链接。
+    """
+    text = _html.unescape(raw or "")
+    # 行内 <br> 用「两个空格 + 换行」表示段内换行；直接写裸换行会与段间距
+    # 混在一起，把列表项拆成两个段落。
+    text = re.sub(r"[ \t]*<br\s*/?>[ \t]*\n?", "  \n", text, flags=re.I)
+    text = re.sub(r"<h([1-6])[^>]*>(.*?)</h\1>",
+                  lambda m: "\n" + "#" * int(m.group(1)) + " " + m.group(2).strip() + "\n",
+                  text, flags=re.I | re.S)
+    text = re.sub(r"<(strong|b)[^>]*>(.*?)</\1>", r"**\2**", text, flags=re.I | re.S)
+    text = re.sub(r"<(em|i)[^>]*>(.*?)</\1>", r"*\2*", text, flags=re.I | re.S)
+    text = re.sub(r"<code[^>]*>(.*?)</code>", r"`\1`", text, flags=re.I | re.S)
+    # 列表项：结束后只留一个换行，不要空行 —— Markdown 里空行会结束整个列表
+    text = re.sub(r"[ \t]*<li[^>]*>(.*?)</li>[ \t]*\n?", lambda m: "- " + m.group(1).strip() + "\n",
+                  text, flags=re.I | re.S)
+    # 列表容器自身不产生额外换行，否则会与项尾的换行叠加成空行
+    text = re.sub(r"</(ul|ol)>[ \t]*\n?", "", text, flags=re.I)
+    text = re.sub(r"<(ul|ol)[^>]*>[ \t]*\n?", "", text, flags=re.I)
+    text = re.sub(r"</(p|div|h[1-6]|tr|blockquote)>[ \t]*\n?", "\n\n", text, flags=re.I)
+    text = re.sub(r"<[^>]+>", "", text)
+    text = _html.unescape(text)
+    text = re.sub(r"(?<!  )[ \t]+\n", "\n", text)
+    text = re.sub(r"  \n\n+", "  \n", text)
+    text = re.sub(r"\n[ \t]*\n(?=[\s\S]*?\n[ \t]*\n)", "\n\n", text)
+    return re.sub(r"\n{3,}", "\n\n", text).strip()
+
 def release_from_api(repo, base):
     raw = http_get("%s/repos/%s/releases/latest" % (base, repo), accept="application/vnd.github+json", update_proxy=True)
     rel = json.loads(raw)
@@ -469,6 +501,8 @@ def release_from_atom(repo):
         "tag": tag,
         "name": html_unescape(strip_html(title.group(1))) if title else tag,
         "notes": strip_html(body.group(1)) if body else "",
+        # 面板按 Markdown 渲染，给它保留结构的那一份
+        "notes_md": _html_to_markdown(body.group(1)) if body else "",
         "published_at": updated.group(1) if updated else "",
         "html_url": url,
         "assets": [],
@@ -511,6 +545,7 @@ def check_update(force=False):
         "latest": "",
         "has_update": False,
         "notes": "",
+        "notes_md": "",
         "published_at": "",
         "html_url": "",
         "repo": repo,
@@ -545,6 +580,8 @@ def check_update(force=False):
     latest = tag[1:] if tag[:1] in ("v", "V") else tag
     out["latest"] = latest or tag
     out["notes"] = (rel.get("notes") or "")[:6000]
+    # 面板优先用这一份（atom 路径才有），它保留了 Markdown 结构
+    out["notes_md"] = (rel.get("notes_md") or "")[:6000]
     out["published_at"] = rel.get("published_at") or ""
     out["html_url"] = rel.get("html_url") or ""
     assets = rel.get("assets") or []

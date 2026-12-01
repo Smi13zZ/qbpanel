@@ -65,12 +65,17 @@
     });
 
     // 4. 裸链接。此时所有 Markdown 链接都已经是占位符，不会重复包一层。
-    out = out.replace(/(^|[\s(（])(https?:\/\/[^\s<>()（）]+)/g, function (_, pre, url) {
-      var safe = safeHref(url);
-      if (!safe) return pre + url;
-      return pre + keep('<a href="' + safe + '" target="_blank" rel="noopener noreferrer">' +
-        url + "</a>");
-    });
+    //    URL 主体排除 CJK 标点与全角字符：正文里「只支持 http:// 与 https://，填成…」
+    //    这种写法，若只排除空格和括号，会把「，填成」也算进地址，生成一条点不开的坏链接。
+    out = out.replace(/(^|[\s(（])(https?:\/\/[^\s<>()（）\u2000-\u206f\u3000-\u303f\uff00-\uffef]+)/g,
+      function (_, pre, url) {
+        // 英文标点收尾（句点、逗号、分号）通常属于句子而不是地址
+        url = url.replace(/[.,;:!?]+$/, "");
+        var safe = safeHref(url);
+        if (!safe) return pre + url;
+        return pre + keep('<a href="' + safe + '" target="_blank" rel="noopener noreferrer">' +
+          url + "</a>");
+      });
 
     // 5. 粗体 / 斜体 / 删除线。先长后短，避免 ** 被单个 * 抢先匹配。
     out = out.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
