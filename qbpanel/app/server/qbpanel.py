@@ -494,16 +494,23 @@ def http_get(url, timeout=8, accept=None, update_proxy=False):
     # 这次请求到底带没带 token，要跟着返回的额度一起记下来（见 _remember_rate）
     authed = bool(auth)
     req = urllib.request.Request(url, headers=headers)
-    if update_proxy:
-        opener = _update_opener()
-        if opener is not None:
-            with opener.open(req, timeout=timeout) as resp:
-                _remember_rate(getattr(resp, "headers", None), authed)
-                return resp.read().decode("utf-8", "replace")
-    ctx = ssl.create_default_context()
-    with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:
-        _remember_rate(getattr(resp, "headers", None), authed)
-        return resp.read().decode("utf-8", "replace")
+    try:
+        if update_proxy:
+            opener = _update_opener()
+            if opener is not None:
+                with opener.open(req, timeout=timeout) as resp:
+                    _remember_rate(getattr(resp, "headers", None), authed)
+                    return resp.read().decode("utf-8", "replace")
+        ctx = ssl.create_default_context()
+        with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:
+            _remember_rate(getattr(resp, "headers", None), authed)
+            return resp.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as exc:
+        # 403/429 的响应头里就带着额度（剩余 0、limit 60），这正是用户最需要
+        # 看到那行数字的时候。原先只在成功路径记额度，一被限流就再也记不到，
+        # 界面上「接口额度」那一整行直接消失 —— 看起来像功能没了。
+        _remember_rate(getattr(exc, "headers", None), authed)
+        raise
 
 
 def strip_html(raw):

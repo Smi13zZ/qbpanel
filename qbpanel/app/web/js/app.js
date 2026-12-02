@@ -359,10 +359,18 @@
       // ReferenceError，而这个 getter 在模板里，异常会把整棵树卸载掉。
       quotaText: function () {
         const q = (this.updateInfo && this.updateInfo.quota) || {};
-        if (q.limit === undefined) return "";
+        /* 没拿到额度数字时不写「—/undefined」，但也不能整行消失：
+           这一行是「token 有没有生效」的唯一线索，消失会让人以为功能没了。
+           分两种情况说清楚 —— 还没查过（没有额度记录）与确实读不到。 */
+        if (q.limit === undefined && q.remaining === undefined) {
+          if (q.authenticated === undefined) return "";
+          return this.t("update.quotaUnknown", {
+            mode: q.authenticated ? this.t("update.quotaAuthed") : this.t("update.quotaAnon"),
+          });
+        }
         return this.t("update.quotaLine", {
           remaining: q.remaining === undefined ? "—" : q.remaining,
-          limit: q.limit,
+          limit: q.limit === undefined ? "—" : q.limit,
           mode: q.authenticated ? this.t("update.quotaAuthed") : this.t("update.quotaAnon"),
         });
       },
