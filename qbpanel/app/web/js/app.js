@@ -239,6 +239,10 @@
         updateInfo: null,
         // 更新代理：界面草稿，保存后由后端收敛过的值回填。
         updateProxy: "", updateProxySaving: false,
+        // GitHub Token 同理。这两个字段原先只在 init / 保存里赋值、没在 data 里
+        // 声明，未声明的属性不是响应式的 —— 输入框能不能显示出已保存的 token
+        // 全看运气。声明在这里，v-model 才有可追踪的来源。
+        updateToken: "", updateTokenSaving: false,
         updateError: "",
         updateChecking: false,
         updateBanner: true,
@@ -361,7 +365,13 @@
         const q = (this.updateInfo && this.updateInfo.quota) || {};
         /* 没拿到额度数字时不写「—/undefined」，但也不能整行消失：
            这一行是「token 有没有生效」的唯一线索，消失会让人以为功能没了。
-           分两种情况说清楚 —— 还没查过（没有额度记录）与确实读不到。 */
+           分三种情况说清楚 —— token 无效、还没查过、确实读不到。 */
+        if (q.auth_invalid) {
+          /* GitHub 回 401 时响应头里没有 x-ratelimit-*，额度必然是空的。
+             这是唯一能行动的一种：告诉用户去把 Token 重填一遍，而不是
+             「暂时读不到」（那句听着像等一会儿就好）。 */
+          return this.t("update.quotaAuthInvalid");
+        }
         if (q.limit === undefined && q.remaining === undefined) {
           if (q.authenticated === undefined) return "";
           return this.t("update.quotaUnknown", {
@@ -637,7 +647,10 @@
           // 换了 token，配额也变了：强制重查一次让显示跟上
           this.checkUpdate(true);
         } catch (e) {
-          this.toast(String(e.message || e), "err");
+          /* 后端拒绝保存时会回一个语言中立的码；直接显示码用户看不懂，
+             显示中文又没法跟着界面语言走。按码翻译一次，认不出来才回落原文。 */
+          const msg = String(e.message || e);
+          this.toast(msg === "tokenInvalid" ? this.t("update.tokenInvalid") : msg, "err");
         } finally {
           this.updateTokenSaving = false;
         }

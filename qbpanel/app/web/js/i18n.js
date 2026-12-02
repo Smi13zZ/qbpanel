@@ -374,8 +374,10 @@
       "update.tokenCleared": "已清除 Token，恢复匿名额度",
       "update.tokenHint": "只需要公开仓库的只读权限，创建时把权限全部留空即可。留空表示不认证。",
       "update.tokenHowto": "怎么获取：GitHub → 头像 → Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token，Expiration 随意，Repository access 选 Public repositories (read-only)，其余权限一律留空，生成后把 github_pat_ 开头那串整体粘进来。",
+      "update.tokenInvalid": "这看起来不是 GitHub Token（应以 ghp_ 或 github_pat_ 开头）；请检查是否把代理地址填到了这里",
       "update.quotaLine": "接口额度：剩余 {remaining} / {limit}（{mode}）",
       "update.quotaUnknown": "接口额度：暂时读不到（{mode}）",
+      "update.quotaAuthInvalid": "接口额度：GitHub Token 无效，读不到（请在上面重新填写）",
       "update.quotaAuthed": "已认证",
       "update.quotaAnon": "匿名",
 
@@ -896,8 +898,10 @@
       "update.tokenCleared": "Token cleared. Back to the anonymous rate limit.",
       "update.tokenHint": "Only read access to public repositories is needed; leave every permission unchecked when creating it. Leave empty for unauthenticated requests.",
       "update.tokenHowto": "How to get one: GitHub → your avatar → Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token. Any expiration, set Repository access to Public repositories (read-only), leave every other permission empty, then paste the whole github_pat_ string here.",
+      "update.tokenInvalid": "That does not look like a GitHub token (it should start with ghp_ or github_pat_); check that you did not paste the proxy address here",
       "update.quotaLine": "API quota: {remaining} of {limit} left ({mode})",
       "update.quotaUnknown": "API quota: not available right now ({mode})",
+      "update.quotaAuthInvalid": "API quota: GitHub token is invalid — cannot read it (re-enter it above)",
       "update.quotaAuthed": "authenticated",
       "update.quotaAnon": "anonymous",
 

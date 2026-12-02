@@ -404,13 +404,47 @@ UPDATE_TOKEN = {"val": ""}
 _RATE = {}
 
 
+#: GitHub 的 token 只有这几种前缀。匿名请求被误填成代理地址之类的东西时，
+#: 请求会带着一个必然 401 的 Authorization 头，而额度是记不到的 —— 界面
+#: 上只剩「暂时读不到」。在这里挡下来，保存当场就报错，用户能立刻改。
+_TOKEN_PREFIXES = ("ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_")
+
+
+class TokenFormatError(ValueError):
+    """填进来的内容不像一个 GitHub token。"""
+
+    def __init__(self, value):
+        self.value = value
+        super().__init__("tokenInvalid")
+
+
+def looks_like_token(text):
+    """长度与前缀都像才放行。
+
+    不能只查前缀：`ghp_` 后面跟一两个字符也是错的，那种请求同样 401，
+    白白多一轮排查。GitHub 的 token 最短也有 40 字符量级。
+    """
+    text = str(text or "").strip()
+    if not text:
+        return True                       # 空串＝回到匿名，合法
+    if len(text) < 20:
+        return False
+    return text.startswith(_TOKEN_PREFIXES)
+
+
 def set_update_token(value):
     """由启动流程与设置保存注入；空串回到匿名。
 
     换 token 后把上一条额度记录清掉：那条是上一次请求（多半是匿名的）返回的，
     留着会让界面在拿到新额度之前继续显示旧的 60/小时。
+
+    格式不像 GitHub token 时抛 TokenFormatError，调用方据此拒绝保存：
+    存进去只会让每次检查都 401，问题被推迟到「额度怎么读不到」才暴露。
     """
-    UPDATE_TOKEN["val"] = str(value or "").strip()
+    text = str(value or "").strip()
+    if not looks_like_token(text):
+        raise TokenFormatError(text)
+    UPDATE_TOKEN["val"] = text
     _RATE.pop("limit", None)
     _RATE.pop("remaining", None)
     _RATE.pop("reset", None)
@@ -465,6 +499,7 @@ def _remember_rate(headers, authenticated=None):
             _RATE["reset"] = int(reset)
         if authenticated is not None:
             _RATE["authenticated"] = bool(authenticated)
+        _RATE.pop("auth_invalid", None)
     except (TypeError, ValueError):
         pass
 
@@ -516,6 +551,11 @@ def http_get(url, timeout=8, accept=None, update_proxy=False):
         # 看到那行数字的时候。原先只在成功路径记额度，一被限流就再也记不到，
         # 界面上「接口额度」那一整行直接消失 —— 看起来像功能没了。
         _remember_rate(getattr(exc, "headers", None), authed)
+        if exc.code == 401:
+            # 401 的头里没有 x-ratelimit-*，额度是空的。留一个标记，界面才能说
+            # 「Token 无效」而不是含糊的「暂时读不到」。
+            _RATE["auth_invalid"] = True
+            _RATE["authenticated"] = authed
         raise
 
 
@@ -2020,7 +2060,17 @@ class Handler(BaseHTTPRequestHandler):
                             return
                     if "update_token" in settings:
                         # token 保存后立即生效，用户不必重启面板
-                        token = set_update_token(settings.get("update_token") or "")
+                        try:
+                            token = set_update_token(settings.get("update_token") or "")
+                        except TokenFormatError:
+                            # 存进去只会让每次检查都 401，问题要等到「额度读不到」
+                            # 才暴露；在保存这一步就说清楚。
+                            self.send_json({
+                                "ok": False,
+                                "error": "tokenInvalid",
+                                "settings": STORE.data.get("settings") or {},
+                            })
+                            return
                         STORE.update_settings({"update_token": token})
                 self.send_json({"ok": True, "settings": STORE.data.get("settings") or {}})
             else:
@@ -2849,7 +2899,13 @@ def main():
     try:
         # 匿名额度按出口 IP 计（60/小时），共享出口常常抢不到；
         # 带上 token 是 5000/小时。
-        set_update_token((STORE.data.get("settings") or {}).get("update_token") or "")
+        try:
+            set_update_token(
+                (STORE.data.get("settings") or {}).get("update_token") or "")
+        except TokenFormatError:
+            # 存量配置里可能是坏值（历史版本存进去的），不能让它把启动拖垮：
+            # 当成匿名跑，界面上那行会说明 token 无效。
+            log("stored update token is not a GitHub token; running anonymously")
     except Exception as _exc:                                    # noqa: BLE001
         log("update token init failed: %r" % (_exc,))
     threading.Thread(target=update_poll_thread, daemon=True).start()
