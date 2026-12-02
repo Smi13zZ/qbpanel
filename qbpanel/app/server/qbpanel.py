@@ -297,6 +297,10 @@ def error_code(exc):
     if isinstance(exc, UpdateError):
         return exc.code
     if isinstance(exc, urllib.error.HTTPError):
+        # 401 是 token 无效/过期：GitHub 这时回 401 而不是 403，认不出来就只剩
+        # 一句「HTTP 401」，用户不知道是自己的 token 填错了。
+        if exc.code == 401:
+            return "gh401"
         if exc.code == 403:
             return "gh403"
         if exc.code == 404:
@@ -326,6 +330,8 @@ def describe_error(exc):
     falls through to the raw text rather than hiding it.
     """
     if isinstance(exc, urllib.error.HTTPError):
+        if exc.code == 401:
+            return "HTTP 401（GitHub Token 无效或已过期）"
         if exc.code == 403:
             return "HTTP 403（GitHub 接口限流）"
         if exc.code == 404:
