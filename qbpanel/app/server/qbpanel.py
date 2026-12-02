@@ -399,8 +399,16 @@ _RATE = {}
 
 
 def set_update_token(value):
-    """由启动流程与设置保存注入；空串回到匿名。"""
+    """由启动流程与设置保存注入；空串回到匿名。
+
+    换 token 后把上一条额度记录清掉：那条是上一次请求（多半是匿名的）返回的，
+    留着会让界面在拿到新额度之前继续显示旧的 60/小时。
+    """
     UPDATE_TOKEN["val"] = str(value or "").strip()
+    _RATE.pop("limit", None)
+    _RATE.pop("remaining", None)
+    _RATE.pop("reset", None)
+    _RATE.pop("authenticated", None)
     return UPDATE_TOKEN["val"]
 
 
@@ -422,8 +430,15 @@ def _auth_headers(url):
     return {"Authorization": "Bearer " + tok}
 
 
-def _remember_rate(headers):
-    """记下 x-ratelimit-*，供界面显示「额度剩余 N」。"""
+def _remember_rate(headers, authenticated=None):
+    """记下 x-ratelimit-*，供界面显示「额度剩余 N」。
+
+    authenticated 要跟这批额度一起存：额度是「某一次请求」的返回，而是否认证
+    取决于那一次请求有没有带 token。原先 quota() 用「现在存没存 token」去标注
+    上一次请求的额度，两者不同源 —— 刚填上 token 但那次请求走了订阅源（不占额度、
+    不带 x-ratelimit-*）时，界面上就会显示「剩余 43/60（已认证）」这种自相矛盾的
+    组合：limit 还是匿名那一档的 60。
+    """
     if not headers:
         return
     try:
@@ -442,14 +457,21 @@ def _remember_rate(headers):
             _RATE["remaining"] = int(remaining)
         if reset is not None:
             _RATE["reset"] = int(reset)
+        if authenticated is not None:
+            _RATE["authenticated"] = bool(authenticated)
     except (TypeError, ValueError):
         pass
 
 
 def quota():
-    """当前配额快照；没查过返回只含 authenticated 的 dict。"""
+    """当前配额快照；没查过返回只含 authenticated 的 dict。
+
+    额度里自带 authenticated 时以它为准（那是真正发请求时的状态）；没有额度
+    记录时（还没查过、或只走了订阅源）才回落到「现在存没存 token」。
+    """
     out = dict(_RATE)
-    out["authenticated"] = bool(UPDATE_TOKEN["val"])
+    if "authenticated" not in out:
+        out["authenticated"] = bool(UPDATE_TOKEN["val"])
     return out
 
 
@@ -467,17 +489,20 @@ def http_get(url, timeout=8, accept=None, update_proxy=False):
     headers = {"User-Agent": "qBpanel/" + VERSION}
     if accept:
         headers["Accept"] = accept
-    headers.update(_auth_headers(url))
+    auth = _auth_headers(url)
+    headers.update(auth)
+    # 这次请求到底带没带 token，要跟着返回的额度一起记下来（见 _remember_rate）
+    authed = bool(auth)
     req = urllib.request.Request(url, headers=headers)
     if update_proxy:
         opener = _update_opener()
         if opener is not None:
             with opener.open(req, timeout=timeout) as resp:
-                _remember_rate(getattr(resp, "headers", None))
+                _remember_rate(getattr(resp, "headers", None), authed)
                 return resp.read().decode("utf-8", "replace")
     ctx = ssl.create_default_context()
     with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:
-        _remember_rate(getattr(resp, "headers", None))
+        _remember_rate(getattr(resp, "headers", None), authed)
         return resp.read().decode("utf-8", "replace")
 
 
