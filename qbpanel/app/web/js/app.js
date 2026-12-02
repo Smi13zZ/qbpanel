@@ -1965,12 +1965,15 @@ serverName: function () {
       reloadWhenBack: function (attempt) {
         const self = this;
         const n = Number(attempt) || 0;
-        API.updateStatus().then(function () {
+        /* 每次探测给 3 秒上限：面板还在重启时连接可能一直挂着不返回，
+           没有上限就永远走不到下面的 catch，退避重试和「立即重新加载」
+           都出不来，遮罩就停在「已更新到 vX」不动。 */
+        API.updateStatus({ timeout: 3000 }).then(function () {
           try { location.reload(); } catch (e) { /* ignore */ }
         }).catch(function () {
           // 等太久就把「立即重新加载」放出来：浏览器若已停在断网错误页上，
           // 自动重试是回不来的，用户至少有一个按钮能自己再试一次。
-          if (n >= 10) self.updateReloadReady = true;
+          if (n >= 4) self.updateReloadReady = true;
           if (n >= 100) { try { location.reload(); } catch (e) { /* ignore */ } return; }
           setTimeout(function () { self.reloadWhenBack(n + 1); }, 800);
         });
