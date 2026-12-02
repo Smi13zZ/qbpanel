@@ -500,7 +500,10 @@ def _html_to_markdown(raw):
     留着 ** 只会变成一堆符号）；面板是把正文当 Markdown 渲染的，
     摊平后加粗、列表全丢，只剩裸文本，协议头还会被前端认成链接。
     """
-    text = _html.unescape(raw or "")
+    # 用已导入的 html_unescape：本模块只有 `from html import unescape as
+    # html_unescape`，没有 `import html`，写 _html.unescape 会抛 NameError。
+    # 这条恰恰在「接口不可用、退回订阅源」那条路上，一旦触发就是整次检查失败。
+    text = html_unescape(raw or "")
     # 行内 <br> 用「两个空格 + 换行」表示段内换行；直接写裸换行会与段间距
     # 混在一起，把列表项拆成两个段落。
     text = re.sub(r"[ \t]*<br\s*/?>[ \t]*\n?", "  \n", text, flags=re.I)
@@ -518,7 +521,7 @@ def _html_to_markdown(raw):
     text = re.sub(r"<(ul|ol)[^>]*>[ \t]*\n?", "", text, flags=re.I)
     text = re.sub(r"</(p|div|h[1-6]|tr|blockquote)>[ \t]*\n?", "\n\n", text, flags=re.I)
     text = re.sub(r"<[^>]+>", "", text)
-    text = _html.unescape(text)
+    text = html_unescape(text)
     text = re.sub(r"(?<!  )[ \t]+\n", "\n", text)
     text = re.sub(r"  \n\n+", "  \n", text)
     text = re.sub(r"\n[ \t]*\n(?=[\s\S]*?\n[ \t]*\n)", "\n\n", text)
@@ -637,9 +640,15 @@ def check_update(force=False):
         try:
             rel = release_from_atom(repo)
         except Exception as exc:
+            # 两条路都断了才报错。报哪条更说明问题？
+            # 接口那条通常只是限流/超时，订阅源那条才是真正卡住的地方（不占额度，
+            # 接口失败时它本该兜住）。原先把接口那条顶上来，用户看到的是「限流」，
+            # 于是以为是等一会儿的事，实际是退路自己坏了。所以这里以第二条为准，
+            # 把接口那条并进日志。
+            log("release feed failed: %s" % describe_error(exc))
             out["ok"] = False
-            out["error"] = first_error or describe_error(exc)
-            out["error_code"] = first_code or error_code(exc)
+            out["error"] = describe_error(exc) or first_error
+            out["error_code"] = error_code(exc) or first_code
             log("release check failed: %s" % out["error"])
             with RELEASE_LOCK:
                 RELEASE_FAIL["at"] = now
@@ -650,8 +659,11 @@ def check_update(force=False):
     latest = tag[1:] if tag[:1] in ("v", "V") else tag
     out["latest"] = latest or tag
     out["notes"] = (rel.get("notes") or "")[:6000]
-    # 面板优先用这一份（atom 路径才有），它保留了 Markdown 结构
-    out["notes_md"] = (rel.get("notes_md") or "")[:6000]
+    # notes_md 只有订阅源那条路才有（那里的正文是 HTML，能转回 Markdown）。
+    # 接口那条路给的是 Release 正文原文，本身就是 Markdown —— 它只会填 notes，
+    # 于是「接口能通」时面板反而拿不到正文，版本更新说明一片空白，只有限流
+    # 退到订阅源时才显示。这里补上：notes_md 为空时直接用 notes 顶替。
+    out["notes_md"] = (rel.get("notes_md") or rel.get("notes") or "")[:6000]
     out["published_at"] = rel.get("published_at") or ""
     out["html_url"] = rel.get("html_url") or ""
     assets = rel.get("assets") or []
