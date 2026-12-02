@@ -728,6 +728,9 @@ def check_update(force=False):
             out["error"] = describe_error(exc) or first_error
             out["error_code"] = error_code(exc) or first_code
             log("release check failed: %s" % out["error"])
+            # 这一刻才取额度：out 是在发请求之前造的，那时还没有 401/403，
+            # 也就没有 auth_invalid 与 x-ratelimit-*。
+            out["quota"] = quota()
             with RELEASE_LOCK:
                 RELEASE_FAIL["at"] = now
                 RELEASE_FAIL["payload"] = dict(out)
@@ -752,6 +755,9 @@ def check_update(force=False):
             log("asset list unavailable: %s" % describe_error(exc))
     out["assets"] = assets
     out["has_update"] = bool(latest) and version_tuple(latest) > version_tuple(VERSION)
+    # 同上：真正发完请求之后才取额度（atom 那条路不占额度，但 403 那次带回来的
+    # x-ratelimit-* 正是在这一刻才有意义）。
+    out["quota"] = quota()
     with RELEASE_LOCK:
         RELEASE_CACHE["at"] = now
         RELEASE_CACHE["payload"] = dict(out)
