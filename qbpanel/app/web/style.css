@@ -217,7 +217,7 @@ svg { display: block; }
   animation: qb-refresh-spin .7s linear infinite;
   display: inline-flex;
 }
-@keyframes qb-refresh-spin { to { transform: rotate(360deg); } }
+@keyframes qb-refresh-spin { to { transform: rotate(-360deg); } }
 /* 按下时的即时缩放：不用 transition，按下/抬起都要立刻看到 */
 .icon-btn:active > span { transform: scale(.86); }
 @media (prefers-reduced-motion: reduce) {
