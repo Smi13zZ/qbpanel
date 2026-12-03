@@ -202,6 +202,29 @@ svg { display: block; }
 .icon-btn.ghost:hover { background: var(--muted); color: var(--text); }
 .icon-btn.wide { width: 100%; flex: 1 1 auto; }
 
+/* 刷新按钮的「我收到了」反馈。
+   点下去到数据回来往往只隔几十毫秒 —— 光靠 icon 转圈，人还没看见就转完了，
+   等于没有反馈。所以两层一起上：
+     1) 按下瞬间立刻变色 + 轻微缩一下（:active，零延迟、不依赖 JS 状态）；
+     2) 请求期间图标持续旋转，并且最少转满 --spin-min 才停。
+   最短时长在 JS 里用 Promise 的 finally 兜住，这里只负责旋转本身。 */
+.icon-btn.refreshing {
+  background: var(--muted);
+  border-color: color-mix(in srgb, var(--text) 22%, var(--border));
+  color: var(--text);
+}
+.icon-btn.refreshing > span {
+  animation: qb-refresh-spin .7s linear infinite;
+  display: inline-flex;
+}
+@keyframes qb-refresh-spin { to { transform: rotate(360deg); } }
+/* 按下时的即时缩放：不用 transition，按下/抬起都要立刻看到 */
+.icon-btn:active > span { transform: scale(.86); }
+@media (prefers-reduced-motion: reduce) {
+  .icon-btn.refreshing > span { animation: none; }
+  .icon-btn:active > span { transform: none; }
+}
+
 .ver-line {
   display: flex; align-items: center; justify-content: center; gap: 6px;
   font-size: 12px; font-weight: 500; color: var(--dim); padding: 2px 4px;

@@ -6,7 +6,7 @@
 <meta name="color-scheme" content="light dark">
 <title>qBpanel</title>
 <link rel="icon" href="./images/icon.svg">
-<link rel="stylesheet" href="./style.css?v=26.12.13">
+<link rel="stylesheet" href="./style.css?v=26.12.14">
 </head>
 <body>
 <div id="app" v-cloak>
@@ -84,7 +84,7 @@
         <span class="hide-sm">{{ connected ? t('top.connected') : t('top.disconnected') }}</span>
       </span>
 
-      <button class="icon-btn" @click="refresh(true)" :disabled="busy" :title="t('top.refresh')">
+      <button class="icon-btn" :class="{ refreshing: refreshSpin }" @click="refresh(true)" :disabled="busy" :title="t('top.refresh')">
         <span v-html="ic('refresh')"></span>
       </button>
     </header>
@@ -1545,11 +1545,11 @@
 </div>
 
 <script src="./lib/vue.global.prod.js"></script>
-<script src="./js/i18n.js?v=26.12.13"></script>
-<script src="./js/util.js?v=26.12.13"></script>
-<script src="./js/api.js?v=26.12.13"></script>
-<script src="./js/md.js?v=26.12.13"></script>
-<script src="./js/charts.js?v=26.12.13"></script>
-<script src="./js/app.js?v=26.12.13"></script>
+<script src="./js/i18n.js?v=26.12.14"></script>
+<script src="./js/util.js?v=26.12.14"></script>
+<script src="./js/api.js?v=26.12.14"></script>
+<script src="./js/md.js?v=26.12.14"></script>
+<script src="./js/charts.js?v=26.12.14"></script>
+<script src="./js/app.js?v=26.12.14"></script>
 </body>
 </html>

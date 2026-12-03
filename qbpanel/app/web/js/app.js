@@ -243,6 +243,9 @@
         // 声明，未声明的属性不是响应式的 —— 输入框能不能显示出已保存的 token
         // 全看运气。声明在这里，v-model 才有可追踪的来源。
         updateToken: "", updateTokenSaving: false,
+        // 顶栏刷新按钮的旋转状态。必须在 data() 里声明：未声明的属性不是
+        // 响应式的，改了 class 也不会重绘（这个坑在 updateToken 上踩过）。
+        refreshSpin: false,
         updateError: "",
         updateChecking: false,
         updateBanner: true,
@@ -916,6 +919,13 @@ serverName: function () {
       refresh: async function (force) {
         if (!this.currentId || this.busy) return;
         if (force) this.busy = true;
+        /* 顶栏那个按钮的旋转反馈。
+           后端在局域网里往往几十毫秒就回来了，动画还没转完就停 —— 点下去像
+           什么都没发生。所以这里保证「至少转 SPIN_MIN 毫秒」：请求和计时并行
+           跑，谁慢等谁。这不影响数据本身，只是让操作可见。 */
+        const SPIN_MIN = 600;
+        if (force) this.refreshSpin = true;
+        const spinStart = Date.now();
         try {
           const d = await API.qb("api/v2/sync/maindata");
           this.connected = true;
@@ -947,7 +957,14 @@ serverName: function () {
           this.connected = false;
           this.connError = e.message;
         } finally {
-          if (force) this.busy = false;
+          if (force) {
+            const waited = Date.now() - spinStart;
+            if (waited < SPIN_MIN) {
+              await new Promise((r) => setTimeout(r, SPIN_MIN - waited));
+            }
+            this.refreshSpin = false;
+            this.busy = false;
+          }
         }
       },
 
