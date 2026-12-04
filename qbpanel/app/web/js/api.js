@@ -75,6 +75,19 @@
       err.payload = data;
       throw err;
     }
+    /* 200 但响应体不是 JSON：状态码看着是成功，内容却是个空壳。
+       面板停服那几秒，网关会直接甩回一段残片（实测 9 字节，状态码 200）。
+       原样返回会把调用方骗进 then 分支 —— 升级收尾就是这么卡住的：
+       探测「成功」了、拿不到版本号、一直等，而「立即重新加载」按钮只在
+       失败分支里才出现，于是既没刷新也没有按钮。
+       这里按失败抛出，让调用方走自己的重试分支。 */
+    if (data !== null && typeof data !== "object") {
+      const badErr = new Error("服务返回了非 JSON 内容（HTTP " + resp.status + "）");
+      badErr.status = resp.status;
+      badErr.code = "badBody";
+      badErr.payload = {};
+      throw badErr;
+    }
     return data;
   }
 
