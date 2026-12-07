@@ -770,13 +770,24 @@ serverName: function () {
         return out === key ? String(v) : out;
       },
 
+      /* 停留时长按「读得完」算，不按「成功/失败」算。
+         200ms/字 = 300 字/分的保守阅读速度；base 保证短句也有基本可读时间；
+         封顶 9 秒 —— 再长就不该靠一闪而过的提示，要留在页面上。
+         原先 err 6s / 其余 3s 与文案长度无关，61 字的和 3 字的给了一样久。 */
+      toastDwell: function (text, kind) {
+        const n = String(text || "").length;
+        const base = kind === "err" ? 3200 : 2600;
+        return Math.min(9000, Math.max(base, n * 200));
+      },
+
       toast: function (text, kind) {
         const id = Date.now() + Math.random();
         this.toasts.push({ id: id, text: text, kind: kind || "" });
         const self = this;
+        const ms = this.toastDwell(text, kind);
         setTimeout(function () {
           self.toasts = self.toasts.filter(function (t) { return t.id !== id; });
-        }, kind === "err" ? 6000 : 3000);
+        }, ms);
       },
 
       /* Mobile action-sheet picker. Call from a v-if="!isMobile" select's
@@ -1032,7 +1043,7 @@ serverName: function () {
           await API.qb(map[action], { method: "POST", form: true, body: { hashes: t.hash } });
           await this.refresh();
         } catch (e) {
-          this.toast(this.t("err.opFailed", { v: e.message }), "err");
+          this.toast(this.t("err.torrentActionFailed", { v: e.message }), "err");
         }
       },
 
@@ -1051,7 +1062,7 @@ serverName: function () {
           this.toast(this.t("msg.submitted", { n: this.selection.length }));
           await this.refresh();
         } catch (e) {
-          this.toast(this.t("err.opFailed", { v: e.message }), "err");
+          this.toast(this.t("err.bulkFailed", { v: e.message }), "err");
         }
       },
 
@@ -1256,7 +1267,7 @@ serverName: function () {
           this.toast(this.t("msg.prioUpdated"));
           this.loadFiles();
         } catch (e) {
-          this.toast(this.t("err.opFailed", { v: e.message }), "err");
+          this.toast(this.t("err.filePrioFailed", { v: e.message }), "err");
         }
       },
 
@@ -1298,7 +1309,7 @@ serverName: function () {
             ? this.servers.filter((s) => s.id === f.id)[0]
             : this.servers.filter((s) => known.indexOf(s.id) < 0)[0];
           this.serverForm = null;
-          this.toast(this.t("msg.saved"));
+          this.toast(this.t("server.saved"));
           if (this.currentId) await this.bootstrapServer();
           /* probe it right away so the status chip is meaningful without the
              user having to hit 测试连接 by hand after every save */
@@ -1373,7 +1384,7 @@ serverName: function () {
                 self.torrents = [];
                 if (self.currentId) await self.bootstrapServer();
               }
-              self.toast(self.t("msg.saved"));
+              self.toast(self.t("server.deleted"));
             } catch (e) {
               self.toast(self.t("err.deleteFailed", { v: e.message }), "err");
             }
@@ -1523,7 +1534,7 @@ serverName: function () {
           a.href = url; a.download = name; a.style.display = "none";
           document.body.appendChild(a); a.click(); a.remove();
           setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
-          this.toast(this.t("msg.saved"));
+          this.toast(this.t("backup.exported"));
         } catch (e) {
           this.toast(this.t("backup.exportFailed", { v: e.message }), "err");
         }
