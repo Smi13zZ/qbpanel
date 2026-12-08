@@ -9,6 +9,7 @@ import glob
 import json
 import os
 import re
+import shutil
 import ssl
 import threading
 import time
@@ -557,20 +558,114 @@ def share_dir():
 
 
 def backup_dir():
-    d = share_dir()
-    if d:
-        sub = os.path.join(d, "backups")
-        try:
-            os.makedirs(sub, exist_ok=True)
-            return sub
-        except OSError:
-            pass
+    """Where backups live: the package var dir.
+
+    Deliberately NOT the app share. 26.12.18 moved these out of
+    /vol<n>/@appshare/<appname>/backups: a backup carries servers[].password,
+    and /vol1 is mounted with trimacl, which lets any Administrators-group
+    account read through DAC permission bits. A share is for files the user
+    works with; a backup is a restore artifact, so it belongs next to the rest
+    of the app data -- which fnOS also keeps across an uninstall.
+    """
     d = os.path.join(var_dir(), "backups")
     try:
         os.makedirs(d, exist_ok=True)
     except OSError:
         pass
+    try:
+        os.chmod(d, 0o700)
+    except OSError:
+        pass
     return d
+
+
+def legacy_backup_dir():
+    """Pre-26.12.18 location (inside the app share). Empty when unavailable.
+
+    这里不走 share_dir()：config/resource 的 data-share 声明已经去掉，fnOS 不再
+    建 shares/ 软链，share_dir() 在升级后的设备上会返回空。但**物理目录还在**
+    （fnOS 卸载不删 @appshare），所以直接 glob 物理路径才能把老备份搬出来。
+    """
+    env = os.environ.get("QBPANEL_LEGACY_SHARE_DIR")
+    if env and os.path.isdir(env):
+        return os.path.join(env, "backups")
+    for pat in ("/vol*/@appshare/" + APP_NAME,):
+        for base in sorted(glob.glob(pat)):
+            candidate = os.path.join(base, "backups")
+            if os.path.isdir(candidate):
+                return candidate
+    return ""
+
+
+def migrate_backups():
+    """Move archives from the old share location into the var dir, once.
+
+    Only runs when the legacy folder exists AND the new one has no archive yet,
+    so a second start cannot resurrect files the user deleted. Returns the
+    number moved.
+    """
+    legacy = legacy_backup_dir()
+    if not legacy or not os.path.isdir(legacy):
+        return 0
+    target = backup_dir()
+    if os.path.abspath(legacy) == os.path.abspath(target):
+        return 0
+    try:
+        existing = [n for n in os.listdir(target) if n.startswith(BACKUP_PREFIX)]
+    except OSError:
+        existing = []
+    if existing:
+        # 新位置已经有备份了：说明搬过，或者用户升级后已经产生了新的。
+        # 不再往回塞 —— 列表只读新目录，塞进去等于让删掉的备份又冒出来。
+        return 0
+    moved = 0
+    try:
+        names = os.listdir(legacy)
+    except OSError:
+        return 0
+    for name in names:
+        if not name.startswith(BACKUP_PREFIX) or not name.endswith(BACKUP_EXT):
+            continue
+        source = os.path.join(legacy, name)
+        dest = os.path.join(target, name)
+        if os.path.exists(dest):
+            continue
+        try:
+            os.replace(source, dest)
+            moved += 1
+        except OSError:
+            try:
+                shutil.copy2(source, dest)
+                os.unlink(source)
+                moved += 1
+            except OSError:
+                continue
+        tighten_mode(dest)
+    return moved
+
+
+def tighten_mode(path):
+    """Backups carry passwords; force 0600 rather than trusting the umask."""
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
+
+
+def tighten_backup_modes():
+    """Re-apply 0600 to every archive in the current folder.
+
+    Runs on each start, not just when migrating: archives written by older
+    versions (or copied in by hand) keep whatever mode they had.
+    """
+    d = backup_dir()
+    try:
+        names = os.listdir(d)
+    except OSError:
+        return
+    for name in names:
+        if name.startswith(BACKUP_PREFIX) and name.endswith(BACKUP_EXT):
+            tighten_mode(os.path.join(d, name))
 
 
 def make_backup(store, kind="manual"):

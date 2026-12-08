@@ -2890,6 +2890,18 @@ def pick_host():
 def main():
     global STORE
     STORE = Store()
+    # 备份目录从共享区搬到应用数据目录（26.12.18）。启动时搬一次旧的归档，
+    # 并把现有归档权限收紧到 600 —— 后者每次都做，历史文件才会被修到。
+    try:
+        moved = backends.migrate_backups()
+        if moved:
+            log("已迁移 %d 个备份到 %s" % (moved, backends.backup_dir()))
+    except Exception as _exc:                                    # noqa: BLE001
+        log("backup migration skipped: %r" % (_exc,))
+    try:
+        backends.tighten_backup_modes()
+    except Exception as _exc:                                    # noqa: BLE001
+        log("backup mode tighten skipped: %r" % (_exc,))
     port = pick_port()
     host = pick_host()
     httpd = ThreadingHTTPServer((host, port), Handler)
