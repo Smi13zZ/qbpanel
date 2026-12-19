@@ -1,3 +1,5 @@
+> **项目状态**：本仓库完整记录了 qBpanel 的开发过程与使用方法。后续版本将主要在飞牛应用商店维护；这里保留的是功能完整的最终版本，仍然可以直接下载使用。
+
 <div align="center">
 
 <img src="qbpanel/app/web/images/icon.png" width="104" alt="qBpanel">

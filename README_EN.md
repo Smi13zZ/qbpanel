@@ -1,3 +1,5 @@
+> **Project status**: This repository preserves the complete development process and usage guide for qBpanel. Future versions will mainly be maintained in the fnOS App Store; the version here remains a feature-complete final release that can be downloaded and used directly.
+
 <div align="center">
 
 <img src="qbpanel/app/web/images/icon.png" width="104" alt="qBpanel">
