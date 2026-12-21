@@ -6,7 +6,7 @@
 <meta name="color-scheme" content="light dark">
 <title>qBpanel</title>
 <link rel="icon" href="./images/icon.svg">
-<link rel="stylesheet" href="./style.css?v=26.12.19">
+<link rel="stylesheet" href="./style.css?v=26.12.20">
 </head>
 <body>
 <div id="app" v-cloak>
@@ -1260,7 +1260,7 @@
           <span class="filepick-name" :title="addForm.file ? addForm.file.name : ''">
             {{ addForm.file ? addForm.file.name : t('file.none') }}
           </span>
-          <input ref="torrentInput" type="file" accept=".torrent,application/x-bittorrent" @change="onPickFile">
+          <input ref="torrentInput" type="file" accept=".torrent,application/x-bittorrent,application/octet-stream,*/*" @change="onPickFile">
         </div>
       </div>
 
@@ -1545,11 +1545,11 @@
 </div>
 
 <script src="./lib/vue.global.prod.js"></script>
-<script src="./js/i18n.js?v=26.12.19"></script>
-<script src="./js/util.js?v=26.12.19"></script>
-<script src="./js/api.js?v=26.12.19"></script>
-<script src="./js/md.js?v=26.12.19"></script>
-<script src="./js/charts.js?v=26.12.19"></script>
-<script src="./js/app.js?v=26.12.19"></script>
+<script src="./js/i18n.js?v=26.12.20"></script>
+<script src="./js/util.js?v=26.12.20"></script>
+<script src="./js/api.js?v=26.12.20"></script>
+<script src="./js/md.js?v=26.12.20"></script>
+<script src="./js/charts.js?v=26.12.20"></script>
+<script src="./js/app.js?v=26.12.20"></script>
 </body>
 </html>
