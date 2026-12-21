@@ -857,8 +857,11 @@ serverName: function () {
 
       bootstrapServer: async function () {
         try {
-          const v = await API.qb("api/v2/app/version");
-          this.qbVersion = typeof v === "string" ? v.replace(/^"|"$/g, "") : "";
+          /* app/version 返回纯文本版本号（如 v5.0.2），同样会被通用守卫误判，
+             用 rawResponse 取原始文本。 */
+          const res = await API.qb("api/v2/app/version", { rawResponse: true });
+          const v = (res.text || "").trim();
+          this.qbVersion = res.status === 200 ? v.replace(/^"|"$/g, "") : "";
         } catch (e) { /* ignore */ }
         this.loadPrefs();
         await this.refresh(true);
@@ -1158,15 +1161,24 @@ serverName: function () {
             });
             if (!res || res.ok === false) throw new Error((res && res.body) || "failed");
           } else {
-            await API.qb("api/v2/torrents/add", {
+            /* qBittorrent 的 torrents/add 成功时返回纯文本 "Ok."（失败 "Fails."），
+               不是 JSON。通用 request() 的「200 非 JSON 即报错」守卫会把成功的
+               "Ok." 当成坏响应抛错，导致任务明明加上了却提示「添加失败」。
+               这里用 rawResponse 拿原始文本自行判定。 */
+            const res = await API.qb("api/v2/torrents/add", {
               method: "POST",
               form: true,
+              rawResponse: true,
               body: {
                 urls: f.urls.trim().split(/\s*\n\s*/).filter(Boolean).join("\n"),
                 savepath: f.savepath, category: f.category, tags: f.tags,
                 paused: f.paused ? "true" : "false",
               },
             });
+            if (res.status !== 200) throw new Error("HTTP " + res.status);
+            const rtext = (res.text || "").trim();
+            if (/^fails\.?$/i.test(rtext)) throw new Error(this.t("err.addRejected"));
+            /* "Ok." 或空响应体都表示下载器已接受任务 */
           }
           this.addOpen = false;
           this.toast(this.t("msg.added"));
